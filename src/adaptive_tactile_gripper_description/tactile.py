@@ -46,6 +46,70 @@ def _require_contact_default(sensor_name: str, contact_cfg: dict[str, Any] | Non
     return contact_cfg[key]
 
 
+def _validate_condim(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+        raise ValueError(f"condim 必须属于 {_VALID_CONDIM}，当前为 {value!r}")
+    condim_int = int(value)
+    if condim_int not in _VALID_CONDIM:
+        raise ValueError(f"condim 必须属于 {_VALID_CONDIM}，当前为 {value!r}")
+    return condim_int
+
+
+def _validate_nonnegative_finite(name: str, value: Any) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} 必须为非负有限实数，当前为 {value!r}")
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} 必须为非负有限实数，当前为 {value!r}") from exc
+    if not np.isfinite(num) or num < 0.0:
+        raise ValueError(f"{name} 必须为非负有限实数，当前为 {value!r}")
+    return num
+
+
+def _validate_finite_vector(name: str, value: Any, length: int) -> list[float]:
+    if isinstance(value, (str, bytes)):
+        raise ValueError(f"{name} 必须为长度为 {length} 的有限实数序列，当前为 {value!r}")
+    if isinstance(value, np.ndarray):
+        if value.ndim != 1 or value.size != length:
+            raise ValueError(f"{name} 必须为长度为 {length} 的有限实数序列，当前为 {value!r}")
+        items: Sequence[Any] = value.tolist()
+    elif isinstance(value, Sequence) and len(value) == length:
+        items = value
+    else:
+        raise ValueError(f"{name} 必须为长度为 {length} 的有限实数序列，当前为 {value!r}")
+    out: list[float] = []
+    for item in items:
+        if isinstance(item, bool):
+            raise ValueError(f"{name} 元素必须为有限实数，当前为 {value!r}")
+        try:
+            num = float(item)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{name} 元素必须为有限实数，当前为 {value!r}") from exc
+        if not np.isfinite(num):
+            raise ValueError(f"{name} 元素必须为有限实数，当前为 {value!r}")
+        out.append(num)
+    return out
+
+
+def _validate_solref(value: Any) -> list[float]:
+    return _validate_finite_vector("solref", value, 2)
+
+
+def _validate_solimp(value: Any) -> list[float]:
+    out = _validate_finite_vector("solimp", value, 5)
+    dmin, dmax, width, midpoint, power = out
+    if not (0.0 <= dmin <= 1.0 and 0.0 <= dmax <= 1.0):
+        raise ValueError(f"solimp[0:2] 必须位于 [0, 1] 范围内，当前为 {value!r}")
+    if width < 0.0:
+        raise ValueError(f"solimp[2] (width) 不能为负数，当前为 {value!r}")
+    if not (0.0 <= midpoint <= 1.0):
+        raise ValueError(f"solimp[3] (midpoint) 必须位于 [0, 1] 范围内，当前为 {value!r}")
+    if power < 1.0:
+        raise ValueError(f"solimp[4] (power) 必须 >= 1，当前为 {value!r}")
+    return out
+
+
 def add_tactile_contact_pairs(
     scene: MjSpec,
     object_geom: str | Sequence[str],
@@ -70,14 +134,24 @@ def add_tactile_contact_pairs(
     ``condim`` 省略时优先采用模组 ``contact.condim``（如 ``soft_dome`` 默认 ``4``），未声明时回退为 ``3``。
     已存在于 ``scene.pairs`` 的几何体组合会自动跳过以保证幂等。返回本次新增的 ``<pair>`` 名称列表。
     """
-    if condim is not None and (isinstance(condim, bool) or condim not in _VALID_CONDIM):
-        raise ValueError(f"condim 必须属于 {_VALID_CONDIM}，当前为 {condim!r}")
-    if friction_coefficient is not None and friction_coefficient < 0.0:
-        raise ValueError(f"friction_coefficient 不能为负数：{friction_coefficient!r}")
-    if torsional_friction is not None and torsional_friction < 0.0:
-        raise ValueError(f"torsional_friction 不能为负数：{torsional_friction!r}")
-    if rolling_friction is not None and rolling_friction < 0.0:
-        raise ValueError(f"rolling_friction 不能为负数：{rolling_friction!r}")
+    explicit_condim = _validate_condim(condim) if condim is not None else None
+    explicit_mu = (
+        _validate_nonnegative_finite("friction_coefficient", friction_coefficient)
+        if friction_coefficient is not None
+        else None
+    )
+    explicit_torsional = (
+        _validate_nonnegative_finite("torsional_friction", torsional_friction)
+        if torsional_friction is not None
+        else None
+    )
+    explicit_rolling = (
+        _validate_nonnegative_finite("rolling_friction", rolling_friction)
+        if rolling_friction is not None
+        else None
+    )
+    explicit_solref = _validate_solref(solref) if solref is not None else None
+    explicit_solimp = _validate_solimp(solimp) if solimp is not None else None
 
     object_geoms = (
         [object_geom] if isinstance(object_geom, str) else list(dict.fromkeys(object_geom))
@@ -115,76 +189,65 @@ def add_tactile_contact_pairs(
         if any(
             param is None
             for param in (
-                condim,
-                friction_coefficient,
-                torsional_friction,
-                rolling_friction,
-                solref,
-                solimp,
+                explicit_condim,
+                explicit_mu,
+                explicit_torsional,
+                explicit_rolling,
+                explicit_solref,
+                explicit_solimp,
             )
         ):
             raw_contact = get_sensor_spec(sensor_name).get("contact")
             if isinstance(raw_contact, dict):
                 contact_cfg = raw_contact
 
-        raw_condim = (
-            condim
-            if condim is not None
-            else (
+        pair_condim = (
+            explicit_condim
+            if explicit_condim is not None
+            else _validate_condim(
                 contact_cfg.get("condim", 3)
                 if contact_cfg is not None and contact_cfg.get("condim") is not None
                 else 3
             )
         )
-        if isinstance(raw_condim, bool) or raw_condim not in _VALID_CONDIM:
-            raise ValueError(f"condim 必须属于 {_VALID_CONDIM}，当前为 {raw_condim!r}")
-        pair_condim = int(raw_condim)
-
-        mu = float(
-            friction_coefficient
-            if friction_coefficient is not None
-            else _require_contact_default(sensor_name, contact_cfg, "friction_coefficient")
+        mu = (
+            explicit_mu
+            if explicit_mu is not None
+            else _validate_nonnegative_finite(
+                "friction_coefficient",
+                _require_contact_default(sensor_name, contact_cfg, "friction_coefficient"),
+            )
         )
-        if mu < 0.0:
-            raise ValueError(f"friction_coefficient 不能为负数：{mu!r}")
-        pair_torsional = float(
-            torsional_friction
-            if torsional_friction is not None
-            else (
+        pair_torsional = (
+            explicit_torsional
+            if explicit_torsional is not None
+            else _validate_nonnegative_finite(
+                "torsional_friction",
                 contact_cfg["torsional_friction"]
                 if contact_cfg is not None and contact_cfg.get("torsional_friction") is not None
-                else _TORSIONAL_FRICTION
+                else _TORSIONAL_FRICTION,
             )
         )
-        if pair_torsional < 0.0:
-            raise ValueError(f"torsional_friction 不能为负数：{pair_torsional!r}")
-        pair_rolling = float(
-            rolling_friction
-            if rolling_friction is not None
-            else (
+        pair_rolling = (
+            explicit_rolling
+            if explicit_rolling is not None
+            else _validate_nonnegative_finite(
+                "rolling_friction",
                 contact_cfg["rolling_friction"]
                 if contact_cfg is not None and contact_cfg.get("rolling_friction") is not None
-                else _ROLLING_FRICTION
+                else _ROLLING_FRICTION,
             )
         )
-        if pair_rolling < 0.0:
-            raise ValueError(f"rolling_friction 不能为负数：{pair_rolling!r}")
-        pair_solref = [
-            float(x)
-            for x in (
-                solref
-                if solref is not None
-                else _require_contact_default(sensor_name, contact_cfg, "solref")
-            )
-        ]
-        pair_solimp = [
-            float(x)
-            for x in (
-                solimp
-                if solimp is not None
-                else _require_contact_default(sensor_name, contact_cfg, "solimp")
-            )
-        ]
+        pair_solref = (
+            list(explicit_solref)
+            if explicit_solref is not None
+            else _validate_solref(_require_contact_default(sensor_name, contact_cfg, "solref"))
+        )
+        pair_solimp = (
+            list(explicit_solimp)
+            if explicit_solimp is not None
+            else _validate_solimp(_require_contact_default(sensor_name, contact_cfg, "solimp"))
+        )
         pair_friction = [
             mu,
             mu,
@@ -258,6 +321,101 @@ class _SideSpec:
     grid_indices: np.ndarray | None
     geom_to_index: dict[int, int]
     pad_geom_id: int | None
+    cap_height_m: float | None = None
+
+
+def _resolve_sphere_cap_height_m(
+    model: MjModel,
+    sensor_name: str | None,
+    side_layout: dict[str, Any],
+    front_sid: int,
+) -> float | None:
+    """解析球冠型 pad_wrench 模组的有效前球冠高度（用于过滤侧/后方非球冠接触）。"""
+    raw_cap = side_layout.get("cap_height_m")
+    if raw_cap is not None and not isinstance(raw_cap, bool):
+        cap_val = float(raw_cap)
+        if np.isfinite(cap_val) and cap_val > 0.0:
+            return cap_val
+    if sensor_name is not None and sensor_name != "none":
+        try:
+            sensor_cfg = get_sensor_spec(sensor_name)
+        except ValueError:
+            sensor_cfg = None
+        if isinstance(sensor_cfg, dict):
+            dome_cfg = sensor_cfg.get("dome_geometry")
+            if isinstance(dome_cfg, dict) and dome_cfg.get("cap_height_m") is not None:
+                cap_raw = dome_cfg["cap_height_m"]
+                if not isinstance(cap_raw, bool):
+                    cap_val = float(cap_raw)
+                    if np.isfinite(cap_val) and cap_val > 0.0:
+                        return cap_val
+    base_name = side_layout.get("base_site_name")
+    if base_name:
+        base_sid = int(_mj.mj_name2id(model, _mj.mjtObj.mjOBJ_SITE, base_name))
+        if base_sid >= 0 and int(model.site_bodyid[base_sid]) == int(model.site_bodyid[front_sid]):
+            inward_body = _quat_wxyz_to_mat(model.site_quat[front_sid])[:, 2]
+            delta_body = np.asarray(model.site_pos[base_sid], dtype=np.float64) - np.asarray(
+                model.site_pos[front_sid], dtype=np.float64
+            )
+            depth = float(delta_body @ inward_body)
+            if np.isfinite(depth) and depth > 0.0:
+                return depth
+    return None
+
+
+def _accept_box_pad_front_contact(
+    model: MjModel,
+    data: MjData,
+    pad_gid: int,
+    site_ids: np.ndarray,
+    cache: _RigidPadCache | None,
+    pos: np.ndarray,
+    normal_into_pad: np.ndarray,
+    con_dist: float,
+) -> bool:
+    """仅接收落在盒式感应垫前感应面上的接触，过滤侧壁与背面接触。"""
+    _require_box_pad_nativeccd(model)
+    geom_pos_w = np.asarray(data.geom_xpos[pad_gid], dtype=np.float64)
+    geom_rot_w = np.asarray(data.geom_xmat[pad_gid], dtype=np.float64).reshape(3, 3)
+    if cache is not None:
+        pad_rot_in_geom = cache.pad_rot_in_geom
+        face_origin_in_geom = cache.face_origin_in_geom
+    else:
+        site_pos = np.asarray(data.site_xpos[site_ids], dtype=np.float64)
+        site_rot = np.asarray(data.site_xmat[site_ids], dtype=np.float64).reshape(-1, 3, 3)
+        pad_rot_in_geom, face_origin_in_geom = _pad_frame_in_geom(
+            model,
+            pad_gid,
+            (site_pos - geom_pos_w) @ geom_rot_w,
+            np.einsum("ij,njk->nik", geom_rot_w.T, site_rot),
+        )
+    origin = geom_pos_w + geom_rot_w @ face_origin_in_geom
+    normal = (geom_rot_w @ pad_rot_in_geom)[:, 2]
+    if float(normal_into_pad @ normal) <= _FRONT_FACE_NORMAL_MIN_DOT:
+        return False
+    pos_on_pad = pos + 0.5 * con_dist * normal_into_pad
+    if bool(np.any(face_origin_in_geom != 0.0)):
+        return abs(float((pos_on_pad - origin) @ normal)) <= _FRONT_FACE_PLANE_TOL_M
+    return float((pos_on_pad - geom_pos_w) @ normal) <= 0.0
+
+
+def _accept_sphere_cap_contact(
+    model: MjModel,
+    data: MjData,
+    pad_gid: int,
+    front_sid: int,
+    cap_height_m: float | None,
+    pos: np.ndarray,
+    normal_into_pad: np.ndarray,
+    con_dist: float,
+) -> bool:
+    """仅接收落在球冠前感应区内的接触，过滤隐藏在指体内的侧/后半球非球冠接触。"""
+    apex_pos = np.asarray(data.site_xpos[front_sid], dtype=np.float64)
+    inward_axis = np.asarray(data.site_xmat[front_sid], dtype=np.float64).reshape(3, 3)[:, 2]
+    pos_on_pad = pos + 0.5 * con_dist * normal_into_pad
+    max_depth = float(model.geom_size[pad_gid, 0]) if cap_height_m is None else cap_height_m
+    depth = float((pos_on_pad - apex_pos) @ inward_axis)
+    return depth <= max_depth + _FRONT_FACE_PLANE_TOL_M
 
 
 def _grid_indices(layout: dict[str, Any]) -> np.ndarray:
@@ -707,7 +865,7 @@ class TactileForceReader:
         self._prefix = prefix
         self._target_geoms_arg = target_geoms
         self._wrench_readers: dict[str, TactileWrenchReader] = {}
-        for side in ("left", "right"):
+        for side, sensor_name in (("left", left_sensor), ("right", right_sensor)):
             side_layout = self._layout[side]
             if side_layout is None:
                 self._sides[side] = None
@@ -759,6 +917,15 @@ class TactileForceReader:
                 pad_gid = self._require_id(
                     model, _mj.mjtObj.mjOBJ_GEOM, side_layout["pad_geom_name"]
                 )
+                gtype = int(model.geom_type[pad_gid])
+                if gtype == int(_mj.mjtGeom.mjGEOM_BOX):
+                    _require_box_pad_nativeccd(model)
+                    self._rigid_pads[side] = _build_rigid_pad_cache(model, pad_gid, site_ids)
+                cap_height_m = (
+                    _resolve_sphere_cap_height_m(model, sensor_name, side_layout, int(site_ids[0]))
+                    if gtype == int(_mj.mjtGeom.mjGEOM_SPHERE)
+                    else None
+                )
                 self._geom_owners.setdefault(pad_gid, []).append(side)
                 self._sides[side] = _SideSpec(
                     mode=mode,
@@ -766,6 +933,7 @@ class TactileForceReader:
                     grid_indices=None,
                     geom_to_index={pad_gid: 0},
                     pad_geom_id=pad_gid,
+                    cap_height_m=cap_height_m,
                 )
             else:
                 raise ValueError(f"未知触觉布局模式 {mode!r}")
@@ -826,11 +994,15 @@ class TactileForceReader:
         for side, spec in self._sides.items():
             if (
                 spec is not None
-                and spec.mode == "pad_sites"
+                and spec.mode in ("pad_sites", "pad_wrench")
                 and spec.pad_geom_id is not None
                 and int(self._model.geom_type[spec.pad_geom_id]) == int(_mj.mjtGeom.mjGEOM_BOX)
             ):
                 _require_box_pad_nativeccd(self._model)
+                if spec.mode == "pad_wrench":
+                    self._rigid_pads[side] = _refresh_rigid_pad_cache(
+                        self._model, spec.pad_geom_id, spec.site_ids, self._rigid_pads[side]
+                    )
             result[side] = (
                 None if spec is None else np.zeros((len(spec.site_ids), 3), dtype=np.float64)
             )
@@ -847,6 +1019,8 @@ class TactileForceReader:
             contact_frame = np.asarray(con.frame, dtype=np.float64).reshape(3, 3)
             f_on_g2_world = contact_frame.T @ cfrc[:3]
             twist_on_g2_world = cfrc[3] * contact_frame[0]
+            pos = np.asarray(con.pos, dtype=np.float64)
+            con_dist = float(con.dist)
             for sensor_gid, other_gid, sign in ((g1, g2, -1.0), (g2, g1, 1.0)):
                 owners = self._geom_owners.get(sensor_gid)
                 if not owners:
@@ -854,24 +1028,58 @@ class TactileForceReader:
                 if self._target_geom_ids is not None and other_gid not in self._target_geom_ids:
                     continue
                 force_world = sign * f_on_g2_world
+                normal_into_pad = sign * contact_frame[0]
                 for side in owners:
                     spec = self._sides[side]
                     assert spec is not None
-                    if spec.mode in ("contact_geom", "pad_wrench"):
+                    if spec.mode == "contact_geom":
                         idx = spec.geom_to_index[sensor_gid]
                         sid = int(spec.site_ids[idx])
                         rot = np.asarray(data.site_xmat[sid], dtype=np.float64).reshape(3, 3)
                         out = result[side]
                         assert out is not None
                         out[idx] += rot.T @ force_world
+                    elif spec.mode == "pad_wrench":
+                        pad_gid = spec.pad_geom_id
+                        assert pad_gid is not None
+                        gtype = int(self._model.geom_type[pad_gid])
+                        front_sid = int(spec.site_ids[0])
+                        if gtype == int(_mj.mjtGeom.mjGEOM_BOX):
+                            if not _accept_box_pad_front_contact(
+                                self._model,
+                                data,
+                                pad_gid,
+                                spec.site_ids,
+                                self._rigid_pads[side],
+                                pos,
+                                normal_into_pad,
+                                con_dist,
+                            ):
+                                continue
+                        elif gtype == int(_mj.mjtGeom.mjGEOM_SPHERE):
+                            if not _accept_sphere_cap_contact(
+                                self._model,
+                                data,
+                                pad_gid,
+                                front_sid,
+                                spec.cap_height_m,
+                                pos,
+                                normal_into_pad,
+                                con_dist,
+                            ):
+                                continue
+                        rot = np.asarray(data.site_xmat[front_sid], dtype=np.float64).reshape(3, 3)
+                        out = result[side]
+                        assert out is not None
+                        out[0] += rot.T @ force_world
                     else:
                         pad_contacts[side].append(
                             (
-                                np.asarray(con.pos, dtype=np.float64).copy(),
+                                pos.copy(),
                                 force_world,
                                 sign * twist_on_g2_world,
-                                sign * contact_frame[0],
-                                float(con.dist),
+                                normal_into_pad,
+                                con_dist,
                             )
                         )
 
@@ -1032,6 +1240,8 @@ class _WrenchSideSpec:
     geom_ids: frozenset[int]
     box_pad_geom_id: int | None
     box_site_ids: np.ndarray | None
+    front_site_id: int | None = None
+    cap_height_m: float | None = None
 
 
 class TactileWrenchReader:
@@ -1039,15 +1249,18 @@ class TactileWrenchReader:
 
     ``read(data)`` 按侧返回形状为 ``(6,)`` 的浮点数组 ``[Fx, Fy, Fz, Tx, Ty, Tz]``
     （前 3 项为力，单位 N；后 3 项为力矩，单位 N·m），表达在所选参考 ``site`` 局部坐标系下：
+    - 仅统计接触力旋量（不含真实 F/T 传感器的自重与惯性项）；
     - 受压时法向力 ``Fz > 0``；
     - ``Tz`` 为绕内法向的抗扭摩擦力矩（启用 ``condim=4/6`` 时直接包含原生扭转摩擦，以及多接触点的面内力偶）；
     - ``Tx, Ty`` 为偏心接触点相对于参考原点的力臂弯矩及 ``condim=6`` 滚动阻力矩；
+    - 盒式垫块自动过滤侧壁与背面接触，球冠代理（如 ``soft_dome``）仅统计前球冠有效感应区接触；
     - 无传感的一侧（如 ``flat_pad`` 或 ``None``）返回 ``None``。
 
     ``frame`` 参数控制力矩参考系：
     - ``"pad_center"``（默认）：以接触面顶点/中心为参考原点，直接对齐 Limit Surface 载荷定义；
-    - ``"ft_sensor"``：以 ``sensor_mount`` 底座量测中心为参考原点（要求模组声明 ``base_site_name``，
-      如 ``soft_dome``），包含指尖厚度方向的切向剪切力臂弯矩。
+    - ``"ft_sensor"``：以模组声明的 ``base_site_name`` 量测中心为参考原点（如 ``soft_dome``
+      位于球冠底面 ``z = -3.8 mm``，距顶点 ``pad_center`` 沿法向偏移 ``7.5 mm``），
+      包含指尖厚度方向的切向剪切力臂弯矩。
     """
 
     def __init__(
@@ -1078,38 +1291,50 @@ class TactileWrenchReader:
         self._box_caches: dict[str, _RigidPadCache | None] = {"left": None, "right": None}
         self._geom_owners: dict[int, list[str]] = {}
 
-        for side in ("left", "right"):
+        for side, sensor_name in (("left", left_sensor), ("right", right_sensor)):
             side_layout = self._layout[side]
             if side_layout is None:
                 self._sides[side] = None
                 continue
             mode = side_layout["mode"]
             if mode == "pad_wrench":
+                front_sid = TactileForceReader._require_id(
+                    model, _mj.mjtObj.mjOBJ_SITE, side_layout["site_name"]
+                )
                 if frame == "ft_sensor":
-                    site_name = side_layout.get("base_site_name")
-                    if not site_name:
+                    base_site_name = side_layout.get("base_site_name")
+                    if not base_site_name:
                         raise ValueError(
                             f"{side!r} 侧模组未声明底座测量系 base_site_name，请改用 frame='pad_center'"
                         )
+                    ref_sid = TactileForceReader._require_id(
+                        model, _mj.mjtObj.mjOBJ_SITE, base_site_name
+                    )
                 else:
-                    site_name = side_layout["site_name"]
-                ref_sid = TactileForceReader._require_id(model, _mj.mjtObj.mjOBJ_SITE, site_name)
+                    ref_sid = front_sid
                 pad_gid = TactileForceReader._require_id(
                     model, _mj.mjtObj.mjOBJ_GEOM, side_layout["pad_geom_name"]
                 )
-                is_box = int(model.geom_type[pad_gid]) == int(_mj.mjtGeom.mjGEOM_BOX)
-                if is_box:
+                gtype = int(model.geom_type[pad_gid])
+                if gtype == int(_mj.mjtGeom.mjGEOM_BOX):
                     _require_box_pad_nativeccd(model)
+                cap_height_m = (
+                    _resolve_sphere_cap_height_m(model, sensor_name, side_layout, front_sid)
+                    if gtype == int(_mj.mjtGeom.mjGEOM_SPHERE)
+                    else None
+                )
                 self._geom_owners.setdefault(pad_gid, []).append(side)
-                pad_sids = np.array([ref_sid], dtype=np.intp)
+                front_sids = np.array([front_sid], dtype=np.intp)
                 self._sides[side] = _WrenchSideSpec(
                     mode=mode,
                     ref_site_id=ref_sid,
                     geom_ids=frozenset((pad_gid,)),
                     box_pad_geom_id=pad_gid,
-                    box_site_ids=pad_sids,
+                    box_site_ids=front_sids,
+                    front_site_id=front_sid,
+                    cap_height_m=cap_height_m,
                 )
-                self._box_caches[side] = _build_rigid_pad_cache(model, pad_gid, pad_sids)
+                self._box_caches[side] = _build_rigid_pad_cache(model, pad_gid, front_sids)
             elif mode == "pad_sites":
                 if frame == "ft_sensor":
                     raise ValueError(
@@ -1185,7 +1410,7 @@ class TactileWrenchReader:
         spec = self._sides[side]
         return None if spec is None else int(spec.ref_site_id)
 
-    def _accept_box_front_contact(
+    def _accept_pad_contact(
         self,
         side: str,
         spec: _WrenchSideSpec,
@@ -1195,35 +1420,33 @@ class TactileWrenchReader:
         con_dist: float,
     ) -> bool:
         pad_gid = spec.box_pad_geom_id
-        if pad_gid is None or int(self._model.geom_type[pad_gid]) != int(_mj.mjtGeom.mjGEOM_BOX):
+        if pad_gid is None:
             return True
-        _require_box_pad_nativeccd(self._model)
-        geom_pos_w = np.asarray(data.geom_xpos[pad_gid], dtype=np.float64)
-        geom_rot_w = np.asarray(data.geom_xmat[pad_gid], dtype=np.float64).reshape(3, 3)
-        cache = self._box_caches[side]
-        if cache is not None:
-            pad_rot_in_geom = cache.pad_rot_in_geom
-            face_origin_in_geom = cache.face_origin_in_geom
-        else:
+        gtype = int(self._model.geom_type[pad_gid])
+        if gtype == int(_mj.mjtGeom.mjGEOM_BOX):
             assert spec.box_site_ids is not None
-            site_pos = np.asarray(data.site_xpos[spec.box_site_ids], dtype=np.float64)
-            site_rot = np.asarray(data.site_xmat[spec.box_site_ids], dtype=np.float64).reshape(
-                -1, 3, 3
-            )
-            pad_rot_in_geom, face_origin_in_geom = _pad_frame_in_geom(
+            return _accept_box_pad_front_contact(
                 self._model,
+                data,
                 pad_gid,
-                (site_pos - geom_pos_w) @ geom_rot_w,
-                np.einsum("ij,njk->nik", geom_rot_w.T, site_rot),
+                spec.box_site_ids,
+                self._box_caches[side],
+                pos,
+                normal_into_pad,
+                con_dist,
             )
-        origin = geom_pos_w + geom_rot_w @ face_origin_in_geom
-        normal = (geom_rot_w @ pad_rot_in_geom)[:, 2]
-        if float(normal_into_pad @ normal) <= _FRONT_FACE_NORMAL_MIN_DOT:
-            return False
-        pos_on_pad = pos + 0.5 * con_dist * normal_into_pad
-        if bool(np.any(face_origin_in_geom != 0.0)):
-            return abs(float((pos_on_pad - origin) @ normal)) <= _FRONT_FACE_PLANE_TOL_M
-        return float((pos_on_pad - geom_pos_w) @ normal) <= 0.0
+        if gtype == int(_mj.mjtGeom.mjGEOM_SPHERE) and spec.front_site_id is not None:
+            return _accept_sphere_cap_contact(
+                self._model,
+                data,
+                pad_gid,
+                spec.front_site_id,
+                spec.cap_height_m,
+                pos,
+                normal_into_pad,
+                con_dist,
+            )
+        return True
 
     def read(self, data: MjData) -> dict[str, np.ndarray | None]:
         """读取当前帧左右指尖的 ``(6,)`` 局部接触力旋量 ``[Fx, Fy, Fz, Tx, Ty, Tz]``。"""
@@ -1281,7 +1504,7 @@ class TactileWrenchReader:
                 for side in owners:
                     spec = self._sides[side]
                     assert spec is not None
-                    if not self._accept_box_front_contact(
+                    if not self._accept_pad_contact(
                         side,
                         spec,
                         data,

@@ -95,8 +95,8 @@ xacro "$(ros2 pkg prefix adaptive_tactile_gripper_description)/share/adaptive_ta
 ```toml
 dependencies = [
     # 其余已有依赖
-    # 推荐固定到 v0.3.0 标签（含 paxini_m2824、soft_dome、1.7 rad 行程及 TactileForceReader / TactileWrenchReader）：
-    "adaptive-tactile-gripper-description @ git+https://github.com/langxin11/adaptive_tactile_gripper_description.git@v0.3.0",
+    # 推荐固定到 v0.3.1 标签（含 paxini_m2824、soft_dome、1.7 rad 行程及 TactileForceReader / TactileWrenchReader）：
+    "adaptive-tactile-gripper-description @ git+https://github.com/langxin11/adaptive_tactile_gripper_description.git@v0.3.1",
 ]
 ```
 
@@ -156,14 +156,14 @@ reader = TactileForceReader(
 ```
 
 现有 `tactile_grasp` 的场景生成和触觉读取器要求双侧 3×3，直接接入时使用双 PTS，可通过 `reader.read_grid(data, side)` 直接获取 `(3, rows, cols)` 数组；支持异构模组（含 135 测点 `paxini_m2824`）或手写读取逻辑时，按以下规则接入：
-- **`add_tactile_contact_pairs` / `TactileForceReader` / `TactileWrenchReader`（推荐）** 根据 `layout[side]["mode"]` 处理配对与读取。为 `contact_geom`（`pts_2_0`）逐球注册 `<pair>` 并读取各球的三维力。为 `pad_sites`（`paxini_m2824`）仅对整块平垫和目标几何体注册一条 `<pair>`，并把接触力分配到 135 个测点。为 `pad_wrench`（`soft_dome`）对半径 12 mm 球面碰撞体注册一条默认 `condim=4`（含抗扭摩擦）的 `<pair>`，可通过 `TactileWrenchReader(..., frame="pad_center" | "ft_sensor")`（或 `TactileForceReader.read_wrench`）直接获取每侧 `(6,)` 局部六轴接触力旋量 `[Fx, Fy, Fz, Tx, Ty, Tz]`（受压时 `Fz > 0`，`Tz` 为绕内法向的抗扭扭矩）。`TactileForceReader.read(data)` 对阵列侧按 `layout[side]["taxels"]` 顺序返回 `[Fx, Fy, Fz]`，对 `pad_wrench` 侧返回 `(1, 3)` 合力，无触觉侧返回 `None`。`read_grid(data, side)` 按测点声明的 `row` 和 `col` 排列。`target_geoms` 接受单个几何体名称、ID 或两者的序列。
+- **`add_tactile_contact_pairs` / `TactileForceReader` / `TactileWrenchReader`（推荐）** 根据 `layout[side]["mode"]` 处理配对与读取。为 `contact_geom`（`pts_2_0`）逐球注册 `<pair>` 并读取各球的三维力。为 `pad_sites`（`paxini_m2824`）仅对整块平垫和目标几何体注册一条 `<pair>`，并把接触力分配到 135 个测点。为 `pad_wrench`（`soft_dome`）对半径 12 mm 球面碰撞体注册一条默认 `condim=4`（含抗扭摩擦）的 `<pair>`，读取器自动过滤隐藏在指体内的侧/后半球非球冠接触，可通过 `TactileWrenchReader(..., frame="pad_center" | "ft_sensor")`（或 `TactileForceReader.read_wrench`）直接获取每侧 `(6,)` 局部六轴接触力旋量 `[Fx, Fy, Fz, Tx, Ty, Tz]`（受压时 `Fz > 0`，`Tz` 为绕内法向的抗扭扭矩；仅含接触载荷，不含真实 F/T 传感器的自重与惯性项）。若 Limit Surface 控制器需要椭圆耦合摩擦锥，请在宿主场景显式设置 `scene.option.cone = mujoco.mjtCone.mjCONE_ELLIPTIC`（MuJoCo 默认为金字塔摩擦锥）。`TactileForceReader.read(data)` 对阵列侧按 `layout[side]["taxels"]` 顺序返回 `[Fx, Fy, Fz]`，对 `pad_wrench` 侧返回 `(1, 3)` 合力，无触觉侧返回 `None`。`read_grid(data, side)` 按测点声明的 `row` 和 `col` 排列。`target_geoms` 接受单个几何体名称、ID 或两者的序列。
 - **手动查询 `layout`**：`contact_geom` 为每个 `taxel["geom_name"]` 注册 `<pair>`；`pad_sites` 整块平垫共用顶层 `layout[side]["pad_geom_name"]`，**仅可对该碰撞体注册一次 `<pair>`**（MuJoCo 不会对重复 `<pair>` 去重，按测点循环注册会成倍放大接触数量）。用挂载后的 `gripper/tcp` 站点放置场景对象，避免依赖两侧中心 taxel。自定义环境碰撞掩码时，壳体使用类型位 `4`，指间接触面使用类型位 `8`，二者均与默认环境类型位 `1` 交互。
 
 对 `pad_sites`，读取器基于垫块碰撞体自身坐标帧仅统计作用于前感应面的接触（自动排除垫块侧面与背面接触），以高斯权重（默认 `pad_sigma_m=0.0025` m）为先验，在前感应面切平面内通过局部非负指数倾斜校正权重质心。每个前表面接触的权重非负且和为一，将各测点力转换到同一坐标系后求和，前感应面三维合力守恒至浮点精度。投影接触点位于测点凸包内时，重构平面压力中心及平面力臂产生的一阶力矩。投影接触点位于凸包外时，按最近的凸包边界点重构压力中心及相应力矩。
 
 使用 `condim=4` 或 `6` 时，接触法向扭矩在垫面法向上的分量由高斯加权的零合力切向力偶重构。加权力臂方差不超过 1e-16 m² 时省略该力偶。`condim=6` 的两个滚动力矩分量省略。对测点法向一致的平垫，纯压缩时各测点的 `Fz` 均非负。
 
-真机的 `*_sensor_link` 与安装系同向，`taxel_*` 受力站点相对安装系绕局部 X 轴旋转 **Rx(π)**，各原点在相应球心。桥接 `hub_*/sensor_*` 的六轴 wrench 时，先核对 `frame_id` 和参考原点。变换力及力矩时使用同一旋转，移动力矩参考点时添加相应的力臂叉乘项，并将协议的 N·mm 转为 N·m。当前仿真读取器输出逐触点三轴力。
+真机的 `*_sensor_link` 与安装系同向，`taxel_*` 受力站点相对安装系绕局部 X 轴旋转 **Rx(π)**，各原点在相应球心。桥接 `hub_*/sensor_*` 的六轴 wrench 时，先核对 `frame_id` 和参考原点。变换力及力矩时使用同一旋转，移动力矩参考点时添加相应的力臂叉乘项，并将协议的 N·mm 转为 N·m。仿真读取器支持通过 `TactileForceReader` 输出逐触点三轴力，以及通过 `TactileWrenchReader` / `TactileForceReader.read_wrench` 输出每侧六轴接触力旋量（仅含接触载荷，不含传感器自重与惯性项）。
 
 
 ### 2.4 外观与场景挂载
@@ -188,7 +188,7 @@ reader = TactileForceReader(
 - **`+Y` 轴**：由右手定则 `Z × X` 确定。
 
 - **`paxini_m2824`（内置模块）**：PaXini `PX6AX-GEN4-GR-M2824-Gripper`（28.75 × 24.02 × 6.0 mm）配 3.5 mm 转接垫块，前接触面位于 `thickness_to_tip_m: 0.0037`（双侧全开净开口 72.1 mm，首次接触 1.610581 rad，距 1.7 rad 上限保留 1.50 mm/指压入余量）；MJCF/URDF 采用纯盒式碰撞（`pad_collision` + `sensor_housing_collision`，不使用接触球），并在 `pad_sites` 模式下暴露 135 个测点坐标帧（`taxel_001`–`taxel_135`）。
-- **`soft_dome`（内置模块）**：紧贴指腹安装面的 `Ø24 × 2.0 mm` 薄圆柱转接底座配 `7.5 mm` 硅胶扁球冠（前顶点位于 `thickness_to_tip_m: 0.0037`，距指腹总高 `9.5 mm`，球面曲率半径 $R = 12\text{ mm}$，球心位于 `[0, 0, -0.0083] m`；冠高 $h = R$ 时对应半球特例）。碰撞采用同轴 `cylinder` 底座 + 原生 `sphere`（默认 `condim=4` 椭圆摩擦锥 + 柔顺 `solref/solimp`），保证平面抓取时单侧唯一光滑接触点，便于直接对接 Limit Surface 控制器；同时暴露球冠顶点 `pad_center` 与球冠底面 `ft_sensor` 两个参考系供 `TactileWrenchReader` 读取六轴 F/T。
+- **`soft_dome`（内置模块）**：紧贴指腹安装面的 `Ø24 × 2.0 mm` 薄圆柱转接底座配 `7.5 mm` 硅胶扁球冠（前顶点位于 `thickness_to_tip_m: 0.0037`，距指腹总高 `9.5 mm`，球面曲率半径 $R = 12\text{ mm}$，球心位于 `[0, 0, -0.0083] m`；冠高 $h = R$ 时对应半球特例）。碰撞采用同轴 `cylinder` 底座 + 原生 `sphere`（默认 `condim=4` 含抗扭摩擦 + 柔顺 `solref/solimp`；MuJoCo 宿主场景默认采用金字塔摩擦锥，若 Limit Surface 控制器需椭圆耦合摩擦边界，请在宿主场景显式设置 `scene.option.cone = mujoco.mjtCone.mjCONE_ELLIPTIC`），保证平面抓取时单侧唯一光滑接触点；同时暴露球冠顶点 `pad_center` 与球冠底面 `ft_sensor`（`z = -3.8 mm`）两个参考系供 `TactileWrenchReader` 读取六轴接触力旋量，读取器自动过滤隐藏在指体内的侧/后半球非球冠接触。
 
 ### 新增模组 3 步清单
 

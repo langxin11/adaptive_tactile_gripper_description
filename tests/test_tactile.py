@@ -1649,3 +1649,290 @@ def test_wrench_reader_refreshes_cache_when_geom_size_changes():
     assert reused_wrench is not None and fresh_wrench is not None
     assert fresh_wrench[2] > 0.05
     np.testing.assert_allclose(reused_wrench, fresh_wrench, atol=1e-12)
+
+
+def test_soft_dome_filters_non_cap_contacts_and_preserves_rim_contacts():
+    """验证 soft_dome 自动过滤隐藏在指体内的侧/后半球接触，同时完整保留至球冠边缘的有效接触。"""
+
+    def _run_probe(
+        probe_in_mount: tuple[float, float, float],
+        *,
+        explicit_pair_only: bool,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        scene = mujoco.MjSpec()
+        scene.option.gravity = [0.0, 0.0, 0.0]
+        scene.attach(
+            build_gripper_spec(
+                left_sensor="soft_dome",
+                right_sensor=None,
+                with_camera=False,
+                fixed_base=True,
+            ),
+            prefix="gripper/",
+            frame=scene.worldbody.add_frame(),
+        )
+        ref_model = scene.compile()
+        ref_data = mujoco.MjData(ref_model)
+        mujoco.mj_forward(ref_model, ref_data)
+        mount_bid = ref_model.body("gripper/left_sensor_body").id
+        mount_pos = ref_data.xpos[mount_bid].copy()
+        mount_rot = ref_data.xmat[mount_bid].reshape(3, 3).copy()
+
+        probe_pos_w = mount_pos + mount_rot @ np.asarray(probe_in_mount, dtype=np.float64)
+        probe = scene.worldbody.add_body(name="probe", pos=probe_pos_w.tolist())
+        probe.add_geom(
+            name="probe_geom",
+            type=mujoco.mjtGeom.mjGEOM_SPHERE,
+            size=[0.002, 0.0, 0.0],
+            contype=0 if explicit_pair_only else 1,
+            conaffinity=2 if explicit_pair_only else 15,
+        )
+        if explicit_pair_only:
+            add_tactile_contact_pairs(
+                scene,
+                "probe_geom",
+                left_sensor="soft_dome",
+                right_sensor=None,
+                prefix="gripper/",
+            )
+        model = scene.compile()
+        data = mujoco.MjData(model)
+        mujoco.mj_forward(model, data)
+
+        raw_local, ncon = _raw_pad_net_force_local(
+            model,
+            data,
+            "gripper/left_pad_collision",
+            "gripper/left_pad_center",
+            other_geom_id=model.geom("probe_geom").id,
+        )
+        assert ncon >= 1 and float(np.linalg.norm(raw_local)) > 0.1
+
+        wrench_pad = TactileWrenchReader(
+            model,
+            left_sensor="soft_dome",
+            right_sensor=None,
+            prefix="gripper/",
+            frame="pad_center",
+            target_geoms="probe_geom",
+        ).read(data)["left"]
+        wrench_ft = TactileWrenchReader(
+            model,
+            left_sensor="soft_dome",
+            right_sensor=None,
+            prefix="gripper/",
+            frame="ft_sensor",
+            target_geoms="probe_geom",
+        ).read(data)["left"]
+        force_only = TactileForceReader(
+            model,
+            left_sensor="soft_dome",
+            right_sensor=None,
+            prefix="gripper/",
+            target_geoms="probe_geom",
+        ).read(data)["left"]
+        assert wrench_pad is not None and wrench_ft is not None and force_only is not None
+        return raw_local, wrench_pad, wrench_ft, force_only, mount_rot
+
+    # 1. 手指侧面压入 0.2 mm（位于球体赤道 z=-8.3 mm，非硅胶球冠区）：原始球体受侧向力，但读数必须为零。
+    _, wp_side, wf_side, f_side, _ = _run_probe((0.0, 0.0138, -0.0083), explicit_pair_only=False)
+    np.testing.assert_allclose(wp_side, 0.0, atol=1e-15)
+    np.testing.assert_allclose(wf_side, 0.0, atol=1e-15)
+    np.testing.assert_allclose(f_side, 0.0, atol=1e-15)
+
+    # 2. 显式配对下接触后半球顶点（z=-20.3 mm）与底座圆柱高度处（z=-4.8 mm，深度 8.5 mm > 7.5 mm）：均须过滤。
+    for non_cap_pos in ((0.0, 0.0, -0.0221), (0.0, 0.01325, -0.0048)):
+        _, wp_nc, wf_nc, f_nc, _ = _run_probe(non_cap_pos, explicit_pair_only=True)
+        np.testing.assert_allclose(wp_nc, 0.0, atol=1e-15)
+        np.testing.assert_allclose(wf_nc, 0.0, atol=1e-15)
+        np.testing.assert_allclose(f_nc, 0.0, atol=1e-15)
+
+    # 3. 接触前球冠近边缘区域（z=-3.0 mm，深度 6.7 mm < 7.5 mm，极角约 64°、cosθ≈0.44 < 0.5）：完整保留。
+    r_sphere = 0.012
+    dz = -0.0030 - (-0.0083)
+    r_xy = float(np.sqrt(r_sphere**2 - dz**2))
+    dist_center = r_sphere + 0.002 - 0.0003
+    rim_probe = (0.0, dist_center * (r_xy / r_sphere), -0.0083 + dist_center * (dz / r_sphere))
+    raw_rim, wp_rim, wf_rim, f_rim, _ = _run_probe(rim_probe, explicit_pair_only=True)
+    assert raw_rim[2] > 0.1
+    np.testing.assert_allclose(wp_rim[:3], raw_rim, atol=1e-12)
+    np.testing.assert_allclose(wf_rim[:3], raw_rim, atol=1e-12)
+    np.testing.assert_allclose(f_rim[0], raw_rim, atol=1e-12)
+    assert wf_rim[3] - wp_rim[3] == pytest.approx(0.0075 * wp_rim[1], abs=1e-12)
+    assert wf_rim[4] - wp_rim[4] == pytest.approx(-0.0075 * wp_rim[0], abs=1e-12)
+
+
+def test_custom_box_pad_wrench_ft_sensor_keeps_front_sensing_face(monkeypatch):
+    """验证自定义盒式 pad_wrench 切换 frame='ft_sensor' 时仍以 pad_center 判定前感应面并过滤背面接触。"""
+    spec = mujoco.MjSpec()
+    spec.option.gravity = [0.0, 0.0, 0.0]
+    pad_body = spec.worldbody.add_body(name="custom_pad_body")
+    pad_body.add_geom(
+        name="custom_pad_geom",
+        type=mujoco.mjtGeom.mjGEOM_BOX,
+        size=[0.010, 0.010, 0.003],
+    )
+    pad_body.add_site(
+        name="custom_pad_center",
+        pos=[0.0, 0.0, 0.003],
+        quat=[0.0, 1.0, 0.0, 0.0],
+        size=[0.0005, 0.0, 0.0],
+    )
+    pad_body.add_site(
+        name="custom_ft_sensor",
+        pos=[0.0, 0.0, -0.003],
+        quat=[0.0, 1.0, 0.0, 0.0],
+        size=[0.0005, 0.0, 0.0],
+    )
+    # 正面偏心接触探针（+Z 感应面，沿 X/Y 偏置以同时校验力臂平移）
+    front_probe = spec.worldbody.add_body(name="front_probe", pos=[0.002, -0.001, 0.0047])
+    front_probe.add_joint(name="front_x", type=mujoco.mjtJoint.mjJNT_SLIDE, axis=[1.0, 0.0, 0.0])
+    front_probe.add_geom(
+        name="front_probe_geom",
+        type=mujoco.mjtGeom.mjGEOM_SPHERE,
+        size=[0.002, 0.0, 0.0],
+        mass=0.05,
+    )
+    # 背面干扰探针（-Z 背面，位于 ft_sensor 侧，必须被过滤）
+    back_probe = spec.worldbody.add_body(name="back_probe", pos=[0.0, 0.0, -0.0047])
+    back_probe.add_joint(name="back_z", type=mujoco.mjtJoint.mjJNT_SLIDE, axis=[0.0, 0.0, 1.0])
+    back_probe.add_geom(
+        name="back_probe_geom",
+        type=mujoco.mjtGeom.mjGEOM_SPHERE,
+        size=[0.002, 0.0, 0.0],
+        mass=0.05,
+    )
+    model = spec.compile()
+    data = mujoco.MjData(model)
+    data.qfrc_applied[0] = 0.5
+    data.qfrc_applied[1] = 2.0
+    mujoco.mj_step(model, data, nstep=20)
+
+    custom_layout = {
+        "left": {
+            "mode": "pad_wrench",
+            "pad_geom_name": "custom_pad_geom",
+            "site_name": "custom_pad_center",
+            "base_site_name": "custom_ft_sensor",
+            "site_quat_in_sensor_mount_wxyz": [0.0, 1.0, 0.0, 0.0],
+        },
+        "right": None,
+    }
+    monkeypatch.setattr(tactile, "get_tactile_layout", lambda *a, **kw: custom_layout)
+
+    raw_front, n_front = _raw_pad_net_force_local(
+        model,
+        data,
+        "custom_pad_geom",
+        "custom_pad_center",
+        other_geom_id=model.geom("front_probe_geom").id,
+    )
+    raw_back, n_back = _raw_pad_net_force_local(
+        model,
+        data,
+        "custom_pad_geom",
+        "custom_pad_center",
+        other_geom_id=model.geom("back_probe_geom").id,
+    )
+    assert n_front >= 1 and raw_front[2] > 0.5
+    assert n_back >= 1 and abs(raw_back[2]) > 0.5
+
+    w_pad = TactileWrenchReader(
+        model, left_sensor="custom_box", right_sensor=None, frame="pad_center"
+    ).read(data)["left"]
+    w_ft = TactileWrenchReader(
+        model, left_sensor="custom_box", right_sensor=None, frame="ft_sensor"
+    ).read(data)["left"]
+    force_reader = TactileForceReader(model, left_sensor="custom_box", right_sensor=None)
+    f_only = force_reader.read(data)["left"]
+    w_ft_via_force = force_reader.read_wrench(data, frame="ft_sensor")["left"]
+
+    assert (
+        w_pad is not None and w_ft is not None and f_only is not None and w_ft_via_force is not None
+    )
+    np.testing.assert_allclose(w_pad[:3], raw_front, atol=1e-11)
+    np.testing.assert_allclose(w_ft[:3], raw_front, atol=1e-11)
+    np.testing.assert_allclose(f_only[0], raw_front, atol=1e-11)
+    np.testing.assert_allclose(w_ft_via_force, w_ft, atol=1e-15)
+    # pad_center (z=+3 mm) 相对 ft_sensor (z=-3 mm) 在局部系下为 (0, 0, -0.006)
+    assert w_ft[3] - w_pad[3] == pytest.approx(0.006 * w_pad[1], abs=1e-12)
+    assert w_ft[4] - w_pad[4] == pytest.approx(-0.006 * w_pad[0], abs=1e-12)
+    assert w_ft[5] == pytest.approx(w_pad[5], abs=1e-12)
+
+
+def test_add_tactile_contact_pairs_validates_finite_and_domain_params(monkeypatch):
+    """验证 add_tactile_contact_pairs 拒绝显式与 YAML 中的 NaN/Inf、布尔值及非法形状/范围参数。"""
+    invalid_cases: list[tuple[dict[str, object], str]] = [
+        ({"condim": True}, "condim"),
+        ({"condim": 3.0}, "condim"),
+        ({"condim": 5}, "condim"),
+        ({"friction_coefficient": float("nan")}, "friction_coefficient"),
+        ({"friction_coefficient": float("inf")}, "friction_coefficient"),
+        ({"friction_coefficient": True}, "friction_coefficient"),
+        ({"torsional_friction": float("nan")}, "torsional_friction"),
+        ({"torsional_friction": float("inf")}, "torsional_friction"),
+        ({"rolling_friction": float("nan")}, "rolling_friction"),
+        ({"rolling_friction": float("-inf")}, "rolling_friction"),
+        ({"solref": (float("nan"), -10.0)}, "solref"),
+        ({"solref": (-1200.0, float("inf"))}, "solref"),
+        ({"solref": (-1200.0,)}, "solref"),
+        ({"solref": (-1200.0, -10.0, 0.0)}, "solref"),
+        ({"solref": (True, -10.0)}, "solref"),
+        ({"solimp": (float("nan"), 0.95, 0.002, 0.5, 2.0)}, "solimp"),
+        ({"solimp": (0.75, float("inf"), 0.002, 0.5, 2.0)}, "solimp"),
+        ({"solimp": (0.75, 0.95, 0.002)}, "solimp"),
+        ({"solimp": (1.2, 0.95, 0.002, 0.5, 2.0)}, "solimp"),
+        ({"solimp": (0.75, 0.95, -0.001, 0.5, 2.0)}, "solimp"),
+        ({"solimp": (0.75, 0.95, 0.002, 1.5, 2.0)}, "solimp"),
+        ({"solimp": (0.75, 0.95, 0.002, 0.5, 0.5)}, "solimp"),
+    ]
+    for kwargs, match in invalid_cases:
+        scene = _attach_gripper_and_box(left_sensor="soft_dome", right_sensor=None)
+        with pytest.raises(ValueError, match=match):
+            add_tactile_contact_pairs(
+                scene,
+                "cube/target_cube_geom",
+                left_sensor="soft_dome",
+                right_sensor=None,
+                prefix="gripper/",
+                **kwargs,  # type: ignore[arg-type]
+            )
+
+    # 校验 1D numpy 数组作为合法 solref/solimp 输入被正常接受。
+    ok_scene = _attach_gripper_and_box(left_sensor="soft_dome", right_sensor=None)
+    added = add_tactile_contact_pairs(
+        ok_scene,
+        "cube/target_cube_geom",
+        left_sensor="soft_dome",
+        right_sensor=None,
+        prefix="gripper/",
+        solref=np.array([-4800.0, -24.0]),  # type: ignore[arg-type]
+        solimp=np.array([0.75, 0.97, 0.002, 0.5, 2.0]),  # type: ignore[arg-type]
+    )
+    assert len(added) == 1
+
+    # 校验 YAML 默认值中的 NaN/Inf 同样被拦截。
+    real_get_sensor_spec = tactile.get_sensor_spec
+    for bad_key, bad_val in (
+        ("friction_coefficient", float("nan")),
+        ("torsional_friction", float("inf")),
+        ("solimp", [0.75, float("nan"), 0.002, 0.5, 2.0]),
+    ):
+
+        def _bad_spec(name: str, _k: str = bad_key, _v: object = bad_val):
+            spec_copy = dict(real_get_sensor_spec(name))
+            contact = dict(spec_copy["contact"])
+            contact[_k] = _v
+            spec_copy["contact"] = contact
+            return spec_copy
+
+        monkeypatch.setattr(tactile, "get_sensor_spec", _bad_spec)
+        bad_scene = _attach_gripper_and_box(left_sensor="soft_dome", right_sensor=None)
+        with pytest.raises(ValueError, match=bad_key):
+            add_tactile_contact_pairs(
+                bad_scene,
+                "cube/target_cube_geom",
+                left_sensor="soft_dome",
+                right_sensor=None,
+                prefix="gripper/",
+            )

@@ -1,10 +1,19 @@
 # 更新日志
 
+## 0.3.1 - 2026-11-28
+
+### 修复
+
+- 为 `pad_wrench` 球面碰撞代理（如 `soft_dome`）增加前球冠有效感应区过滤，在 `TactileWrenchReader` 与 `TactileForceReader` 中自动剔除隐藏在指体内的侧/后半球非球冠接触，同时完整保留至球冠边缘（`z >= -3.8 mm`）的有效接触。
+- 修复自定义盒式 `pad_wrench` 模组切换到 `frame="ft_sensor"` 时误用底座参考系判定感应面的问题，感应面始终由前表面 `site_name` 确定，参考点仅用于力矩平移。
+- 为 `add_tactile_contact_pairs` 的显式入参与 YAML 默认值补全有限值、形状与合法域校验（拒绝 `NaN` / `Inf`、布尔值、非法 `condim` 以及越界或长度错误的 `solref` / `solimp`）。
+- 修正文档与更新日志中 `soft_dome` 球冠高度（`7.5 mm`）、`ft_sensor` 坐标（球冠底面 `z = -3.8 mm`）、宿主场景椭圆摩擦锥（`scene.option.cone = mujoco.mjtCone.mjCONE_ELLIPTIC`）及六轴接触力旋量说明。
+
 ## 0.3.0 - 2026-11-27
 
 ### 新增
 
-- 增加 135 测点 `paxini_m2824` 平垫触觉模组（配 3.5 mm 转接垫块、盒式碰撞与测点坐标帧）和硅胶扁球冠六轴 F/T 模组 `soft_dome`（2.0 mm 底座 + 4.6 mm 球冠、半径 12 mm 原生球面碰撞代理，含 `pad_center` 与 `ft_sensor` 双参考系），并提供两模组的装配与碰撞预览图。
+- 增加 135 测点 `paxini_m2824` 平垫触觉模组（配 3.5 mm 转接垫块、盒式碰撞与测点坐标帧）和硅胶扁球冠六轴 F/T 模组 `soft_dome`（2.0 mm 底座 + 7.5 mm 球冠、半径 12 mm 原生球面碰撞代理，含 `pad_center` 与 `ft_sensor` 双参考系），并提供两模组的装配与碰撞预览图。
 - 增加统一接触配对函数 `add_tactile_contact_pairs`、兼容 `contact_geom` / `pad_sites` / `pad_wrench` 的三轴力读取器 `TactileForceReader`，以及六轴接触力旋量读取器 `TactileWrenchReader`。
 
 ### 变更

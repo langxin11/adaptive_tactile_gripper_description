@@ -97,11 +97,12 @@ uv run atg-description render
 | `mjcf/`、`urdf/`、`srdf/`、`meshes/` | 底盘与模组、预装配模型、规划组和 STL |
 | `config/` | 机构规格、触觉阵列及外观映射 |
 | `src/`、`tools/` | Python API、命令行、资产构建与出图脚本 |
+| `examples/` | 可选的 Panda 机械臂整机装配预览与自测示例 |
 | `docs/`、`tests/` | 集成指南、图版与回归测试 |
 
 ## 开发与检查
 
-准备 Python 3.12、uv 与 Noto Sans CJK 字体（Pyright 已包含在 `dev` 依赖组中）。完整资产重建还需要原始 Onshape 导出，在仓库根目录准备后运行检查。
+准备 Python 3.12、uv 与 Noto Sans CJK 字体（Pyright 已包含在 `dev` 依赖组中）。如需在本地用 `robot-descriptions` 预览 Panda + 夹爪装配，可按需运行 `uv run --extra panda python examples/panda_assembly.py --check --grasp-test`。完整资产重建还需要原始 Onshape 导出，在仓库根目录准备后运行检查。
 
 ```bash
 python3 tools/setup_onshape_key.py

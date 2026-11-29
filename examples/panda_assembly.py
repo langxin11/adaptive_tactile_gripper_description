@@ -1,0 +1,567 @@
+#!/usr/bin/env python3
+"""使用 ``robot-descriptions`` 的 Panda MuJoCo 模型装配本夹爪的预览与自测示例。
+
+本脚本仅依赖可选依赖组 ``panda``（``robot-descriptions``），不影响核心描述包在
+ROS 2 或离线环境下的安装与使用。
+
+常见用法：
+    uv run --extra panda python examples/panda_assembly.py --check --grasp-test
+    uv run --extra panda python examples/panda_assembly.py --render /tmp/panda_preview.png
+    uv run --extra panda python examples/panda_assembly.py --viewer
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import importlib.util
+import os
+import sys
+from pathlib import Path
+from typing import Any, Literal
+
+if importlib.util.find_spec("adaptive_tactile_gripper_description") is None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+import mujoco
+import numpy as np
+from PIL import Image
+
+from adaptive_tactile_gripper_description import (
+    TactileForceReader,
+    TactileWrenchReader,
+    add_tactile_contact_pairs,
+    build_gripper_spec,
+    get_tactile_layout,
+    list_appearances,
+    list_sensors,
+)
+
+_mj: Any = mujoco
+
+PANDA_FLANGE_POS_M = (0.0, 0.0, 0.107)
+DEFAULT_FLANGE_YAW_DEG = 45.0
+DEFAULT_PANDA_HOME_QPOS = (0.0, 0.0, 0.0, -1.57079, 0.0, 1.57079, -0.7853)
+GRIPPER_PREFIX = "gripper/"
+
+_MISSING_PANDA_MSG = (
+    "未安装可选依赖 `robot-descriptions`（所属 extra: `panda`）。\n"
+    "请先在源码仓库运行：\n"
+    "  uv sync --extra panda\n"
+    "或直接使用：\n"
+    "  uv run --extra panda python examples/panda_assembly.py --check\n"
+    '（pip 用户可执行：`pip install -e ".[panda]"`）'
+)
+
+
+def resolve_panda_nohand_xml(panda_xml: str | Path | None = None) -> Path:
+    """解析无手爪 Panda 模型 ``panda_nohand.xml`` 路径。"""
+    if panda_xml is not None:
+        path = Path(panda_xml)
+        if not path.is_file():
+            raise FileNotFoundError(f"指定的 Panda MJCF 文件不存在: {path}")
+        return path
+    try:
+        panda_desc = importlib.import_module("robot_descriptions.panda_mj_description")
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(_MISSING_PANDA_MSG) from exc
+    path = Path(panda_desc.PACKAGE_PATH) / "panda_nohand.xml"
+    if not path.is_file():
+        raise FileNotFoundError(f"在 panda_mj_description 中未找到 panda_nohand.xml: {path}")
+    return path
+
+
+def _count_spec_nq(spec: Any) -> int:
+    nq = 0
+    for joint in spec.joints:
+        if joint.type == _mj.mjtJoint.mjJNT_FREE:
+            nq += 7
+        elif joint.type == _mj.mjtJoint.mjJNT_BALL:
+            nq += 4
+        else:
+            nq += 1
+    return nq
+
+
+def _convert_arm_actuators_to_torque(spec: Any) -> None:
+    """将 Panda 臂部执行器由默认高刚度位置伺服转为纯力矩接口（保留各轴力矩限幅）。"""
+    for act in spec.actuators:
+        act.dyntype = _mj.mjtDyn.mjDYN_NONE
+        act.gaintype = _mj.mjtGain.mjGAIN_FIXED
+        act.biastype = _mj.mjtBias.mjBIAS_NONE
+        act.gainprm = [1.0, *([0.0] * 9)]
+        act.biasprm = [0.0] * 10
+        act.ctrlrange = list(act.forcerange)
+
+
+def _add_preview_stage(spec: Any) -> None:
+    """为整机场景补充无碰撞地面与温和补光，便于预览和交互查看。"""
+    existing_geoms = {geom.name for geom in spec.worldbody.geoms}
+    if "floor" not in existing_geoms:
+        spec.add_texture(
+            name="preview_grid",
+            type=_mj.mjtTexture.mjTEXTURE_2D,
+            builtin=_mj.mjtBuiltin.mjBUILTIN_CHECKER,
+            mark=_mj.mjtMark.mjMARK_EDGE,
+            width=256,
+            height=256,
+            rgb1=[0.16, 0.19, 0.23],
+            rgb2=[0.13, 0.16, 0.20],
+            markrgb=[0.24, 0.29, 0.35],
+        )
+        floor_mat = spec.add_material(
+            name="preview_floor_mat",
+            texrepeat=[12, 12],
+            texuniform=True,
+            specular=0.05,
+            shininess=0.1,
+            reflectance=0.04,
+        )
+        floor_mat.textures[_mj.mjtTextureRole.mjTEXROLE_RGB] = "preview_grid"
+        spec.worldbody.add_geom(
+            name="floor",
+            type=_mj.mjtGeom.mjGEOM_PLANE,
+            size=[0.0, 0.0, 0.05],
+            pos=[0.0, 0.0, 0.0],
+            material=floor_mat.name,
+            contype=0,
+            conaffinity=0,
+        )
+
+    existing_lights = {light.name for light in spec.worldbody.lights}
+    if "preview_key" not in existing_lights:
+        spec.worldbody.add_light(
+            name="preview_key",
+            pos=[1.2, -1.0, 1.8],
+            dir=[-0.5, 0.4, -0.75],
+            type=_mj.mjtLightType.mjLIGHT_DIRECTIONAL,
+            diffuse=[0.65, 0.65, 0.62],
+            specular=[0.25, 0.25, 0.25],
+            castshadow=True,
+        )
+    if "preview_fill" not in existing_lights:
+        spec.worldbody.add_light(
+            name="preview_fill",
+            pos=[-1.0, 1.1, 1.2],
+            dir=[0.5, -0.5, -0.5],
+            type=_mj.mjtLightType.mjLIGHT_DIRECTIONAL,
+            diffuse=[0.25, 0.28, 0.34],
+            specular=[0.08, 0.09, 0.11],
+            castshadow=False,
+        )
+
+
+def build_panda_gripper_spec(
+    *,
+    left_sensor: str | None = "pts_2_0",
+    right_sensor: str | None = "pts_2_0",
+    with_camera: bool = True,
+    appearance: str | None = None,
+    flange_yaw_deg: float = DEFAULT_FLANGE_YAW_DEG,
+    actuator_mode: Literal["position", "torque"] = "position",
+    backlash_rad: float | None = None,
+    with_floor: bool = True,
+    panda_xml: str | Path | None = None,
+    prefix: str = GRIPPER_PREFIX,
+) -> Any:
+    """加载 ``panda_nohand.xml`` 并将本自适应触觉夹爪装配到 ``link7`` 末端法兰。"""
+    if actuator_mode not in ("position", "torque"):
+        raise ValueError(f"actuator_mode 必须为 'position' 或 'torque'，当前为 {actuator_mode!r}")
+
+    spec = _mj.MjSpec.from_file(str(resolve_panda_nohand_xml(panda_xml)))
+
+    key_names = [key.name for key in spec.keys]
+    if "home" in key_names:
+        home_arm_qpos = [float(x) for x in spec.key("home").qpos]
+    else:
+        home_arm_qpos = list(DEFAULT_PANDA_HOME_QPOS)
+    for key in list(spec.keys):
+        spec.delete(key)
+
+    arm_nq = _count_spec_nq(spec)
+    arm_nu = len(spec.actuators)
+    if len(home_arm_qpos) != arm_nq:
+        home_arm_qpos = list(DEFAULT_PANDA_HOME_QPOS[:arm_nq])
+
+    if actuator_mode == "torque":
+        _convert_arm_actuators_to_torque(spec)
+
+    yaw_rad = float(np.deg2rad(flange_yaw_deg))
+    mount_frame = spec.body("link7").add_frame(
+        pos=list(PANDA_FLANGE_POS_M),
+        quat=[float(np.cos(yaw_rad / 2.0)), 0.0, 0.0, float(np.sin(yaw_rad / 2.0))],
+    )
+
+    gripper_spec = build_gripper_spec(
+        left_sensor=left_sensor,
+        right_sensor=right_sensor,
+        with_camera=with_camera,
+        fixed_base=True,
+        backlash_rad=backlash_rad,
+        appearance=appearance,
+    )
+    spec.attach(gripper_spec, prefix=prefix, frame=mount_frame)
+
+    spec.add_exclude(bodyname1="link7", bodyname2=f"{prefix}base")
+    if with_camera:
+        spec.add_exclude(bodyname1="link7", bodyname2=f"{prefix}cam_camera_assembly")
+
+    if "soft_dome" in (left_sensor, right_sensor):
+        spec.option.cone = _mj.mjtCone.mjCONE_ELLIPTIC
+
+    if with_floor:
+        _add_preview_stage(spec)
+
+    total_nq = _count_spec_nq(spec)
+    total_nu = len(spec.actuators)
+    qpos = home_arm_qpos + [0.0] * (total_nq - arm_nq)
+    arm_ctrl = list(home_arm_qpos) if actuator_mode == "position" else [0.0] * arm_nu
+    ctrl = arm_ctrl + [0.0] * (total_nu - arm_nu)
+    spec.add_key(name="home", qpos=qpos, ctrl=ctrl)
+    return spec
+
+
+def _step_gripper_closure(
+    model: Any,
+    data: Any,
+    *,
+    actuator_mode: Literal["position", "torque"],
+    prefix: str,
+    drive_torque_nm: float = 1.5,
+    duration_s: float = 0.6,
+) -> None:
+    arm_nu = 7
+    drive_act_id = model.actuator(f"{prefix}gripper_drive").id
+    ctrl_low = model.actuator_ctrlrange[:arm_nu, 0]
+    ctrl_high = model.actuator_ctrlrange[:arm_nu, 1]
+    steps = max(1, int(round(duration_s / float(model.opt.timestep))))
+
+    for _ in range(steps):
+        _mj.mj_step1(model, data)
+        if actuator_mode == "torque":
+            data.ctrl[:arm_nu] = np.clip(data.qfrc_bias[:arm_nu], ctrl_low, ctrl_high)
+        data.ctrl[drive_act_id] = drive_torque_nm
+        _mj.mj_step2(model, data)
+
+
+def run_self_test(
+    *,
+    left_sensor: str | None = "pts_2_0",
+    right_sensor: str | None = "pts_2_0",
+    with_camera: bool = True,
+    appearance: str | None = None,
+    flange_yaw_deg: float = DEFAULT_FLANGE_YAW_DEG,
+    actuator_mode: Literal["position", "torque"] = "position",
+    backlash_rad: float | None = None,
+    panda_xml: str | Path | None = None,
+    prefix: str = GRIPPER_PREFIX,
+    grasp_test: bool = False,
+) -> dict[str, Any]:
+    """编译装配模型、执行空载闭合检查，并可选在 TCP 放置方块验证触觉读数。"""
+    spec = build_panda_gripper_spec(
+        left_sensor=left_sensor,
+        right_sensor=right_sensor,
+        with_camera=with_camera,
+        appearance=appearance,
+        flange_yaw_deg=flange_yaw_deg,
+        actuator_mode=actuator_mode,
+        backlash_rad=backlash_rad,
+        with_floor=True,
+        panda_xml=panda_xml,
+        prefix=prefix,
+    )
+    model = spec.compile()
+    data = _mj.MjData(model)
+    _mj.mj_resetDataKeyframe(model, data, model.key("home").id)
+    _mj.mj_forward(model, data)
+
+    home_arm_qpos = data.qpos[:7].copy()
+    tcp_pos_m = data.site(f"{prefix}tcp").xpos.copy()
+    tcp_mat = data.site(f"{prefix}tcp").xmat.copy()
+    camera_sites_m: dict[str, list[float]] = {}
+    if with_camera:
+        for key, site_suffix in (
+            ("color_optical", "cam_d435i_color_optical_frame"),
+            ("depth_optical", "cam_d435i_depth_optical_frame"),
+        ):
+            camera_sites_m[key] = data.site(f"{prefix}{site_suffix}").xpos.tolist()
+
+    _step_gripper_closure(
+        model, data, actuator_mode=actuator_mode, prefix=prefix, drive_torque_nm=1.5, duration_s=0.6
+    )
+
+    if not (np.all(np.isfinite(data.qpos)) and np.all(np.isfinite(data.qvel))):
+        raise RuntimeError("Panda + 夹爪仿真出现非有限状态。")
+
+    left_slide_m = float(data.joint(f"{prefix}left_finger_slide").qpos[0])
+    right_slide_m = float(data.joint(f"{prefix}right_finger_slide").qpos[0])
+    slide_diff_m = abs(left_slide_m - right_slide_m)
+    if left_slide_m <= 0.01 or right_slide_m <= 0.01:
+        raise RuntimeError(
+            f"夹爪未能正常闭合：left={left_slide_m * 1000:.2f} mm, right={right_slide_m * 1000:.2f} mm"
+        )
+    if slide_diff_m >= 1e-3:
+        raise RuntimeError(f"左右滑块对称偏差过大：{slide_diff_m * 1000:.3f} mm")
+
+    arm_error_rad = float(np.max(np.abs(data.qpos[:7] - home_arm_qpos)))
+    if actuator_mode == "position" and arm_error_rad >= 0.05:
+        raise RuntimeError(f"位置伺服模式下机械臂偏离 home 过大：{arm_error_rad:.4f} rad")
+
+    result: dict[str, Any] = {
+        "total_mass_kg": float(model.body_mass.sum()),
+        "nq": int(model.nq),
+        "nv": int(model.nv),
+        "nu": int(model.nu),
+        "tcp_pos_m": tcp_pos_m.tolist(),
+        "camera_sites_m": camera_sites_m,
+        "left_slide_m": left_slide_m,
+        "right_slide_m": right_slide_m,
+        "drive_q_rad": float(data.joint(f"{prefix}gripper_drive").qpos[0]),
+        "arm_max_error_rad": arm_error_rad,
+        "tactile_fz_n": {},
+        "wrenches": {},
+    }
+
+    layout = get_tactile_layout(left_sensor, right_sensor, prefix=prefix)
+    if grasp_test and any(side_cfg is not None for side_cfg in layout.values()):
+        tcp_quat = np.zeros(4, dtype=np.float64)
+        _mj.mju_mat2Quat(tcp_quat, tcp_mat)
+
+        grasp_spec = build_panda_gripper_spec(
+            left_sensor=left_sensor,
+            right_sensor=right_sensor,
+            with_camera=with_camera,
+            appearance=appearance,
+            flange_yaw_deg=flange_yaw_deg,
+            actuator_mode=actuator_mode,
+            backlash_rad=backlash_rad,
+            with_floor=True,
+            panda_xml=panda_xml,
+            prefix=prefix,
+        )
+        cube_body = grasp_spec.worldbody.add_body(
+            name="target_cube", pos=tcp_pos_m.tolist(), quat=tcp_quat.tolist()
+        )
+        cube_body.add_geom(
+            name="target_cube_geom",
+            type=_mj.mjtGeom.mjGEOM_BOX,
+            size=[0.018, 0.018, 0.018],
+            rgba=[0.20, 0.72, 0.50, 0.90],
+        )
+        add_tactile_contact_pairs(
+            grasp_spec,
+            "target_cube_geom",
+            left_sensor=left_sensor,
+            right_sensor=right_sensor,
+            prefix=prefix,
+        )
+        grasp_model = grasp_spec.compile()
+        grasp_data = _mj.MjData(grasp_model)
+        _mj.mj_resetDataKeyframe(grasp_model, grasp_data, grasp_model.key("home").id)
+        _mj.mj_forward(grasp_model, grasp_data)
+        _step_gripper_closure(
+            grasp_model,
+            grasp_data,
+            actuator_mode=actuator_mode,
+            prefix=prefix,
+            drive_torque_nm=1.5,
+            duration_s=0.6,
+        )
+
+        reader = TactileForceReader(
+            grasp_model,
+            left_sensor=left_sensor,
+            right_sensor=right_sensor,
+            prefix=prefix,
+            target_geoms="target_cube_geom",
+        )
+        forces = reader.read(grasp_data)
+        has_pad_wrench = any(
+            side_cfg is not None and side_cfg["mode"] == "pad_wrench"
+            for side_cfg in layout.values()
+        )
+        wrench_reader = (
+            TactileWrenchReader(
+                grasp_model,
+                left_sensor=left_sensor,
+                right_sensor=right_sensor,
+                prefix=prefix,
+                target_geoms="target_cube_geom",
+            )
+            if has_pad_wrench
+            else None
+        )
+        wrenches = wrench_reader.read(grasp_data) if wrench_reader is not None else {}
+
+        for side in ("left", "right"):
+            side_cfg = layout[side]
+            if side_cfg is None:
+                continue
+            arr = forces[side]
+            if arr is None or not np.all(np.isfinite(arr)):
+                raise RuntimeError(f"{side} 侧触觉阵列读数异常。")
+            fz_total = float(np.sum(arr[:, 2]))
+            if fz_total <= 0.5:
+                raise RuntimeError(f"{side} 侧抓握法向力过小：{fz_total:.3f} N")
+            result["tactile_fz_n"][side] = fz_total
+            if side_cfg["mode"] == "pad_wrench":
+                w = wrenches.get(side)
+                if w is None or not np.all(np.isfinite(w)):
+                    raise RuntimeError(f"{side} 侧六轴接触力旋量读数异常。")
+                result["wrenches"][side] = [float(x) for x in w]
+
+    return result
+
+
+def render_preview(
+    spec: Any,
+    out_path: Path,
+    *,
+    with_camera: bool,
+    prefix: str = GRIPPER_PREFIX,
+) -> Path:
+    """离屏渲染 Panda + 夹爪整机视图（含相机时并排附上 D435i 第一视角）。"""
+    os.environ.setdefault("MUJOCO_GL", "egl")
+    model = spec.compile()
+    data = _mj.MjData(model)
+    _mj.mj_resetDataKeyframe(model, data, model.key("home").id)
+    _mj.mj_forward(model, data)
+
+    width, height = 960, 720
+    model.vis.global_.offwidth = max(int(model.vis.global_.offwidth), width)
+    model.vis.global_.offheight = max(int(model.vis.global_.offheight), height)
+
+    renderer = _mj.Renderer(model, height=height, width=width)
+    try:
+        opt = _mj.MjvOption()
+        _mj.mjv_defaultOption(opt)
+        opt.geomgroup[2] = 1
+        opt.geomgroup[3] = 0
+
+        cam = _mj.MjvCamera()
+        _mj.mjv_defaultCamera(cam)
+        cam.lookat[:] = [0.22, 0.0, 0.44]
+        cam.distance = 1.45
+        cam.azimuth = 135.0
+        cam.elevation = -20.0
+        renderer.update_scene(data, camera=cam, scene_option=opt)
+        img_main = renderer.render().copy()
+
+        if with_camera:
+            renderer.update_scene(data, camera=f"{prefix}cam_d435i_color", scene_option=opt)
+            img_cam = renderer.render().copy()
+            output_img = Image.fromarray(np.hstack([img_main, img_cam]))
+        else:
+            output_img = Image.fromarray(img_main)
+    finally:
+        renderer.close()
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    output_img.save(out_path)
+    return out_path
+
+
+def launch_viewer(spec: Any) -> None:
+    """打开 MuJoCo 交互式窗口查看装配后的 Panda + 夹爪模型。"""
+    viewer = importlib.import_module("mujoco.viewer")
+    model = spec.compile()
+    data = _mj.MjData(model)
+    _mj.mj_resetDataKeyframe(model, data, model.key("home").id)
+    _mj.mj_forward(model, data)
+    viewer.launch(model, data)
+
+
+def _normalize_sensor(value: str) -> str | None:
+    return None if value == "none" else value
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sensor_choices = [*list_sensors(), "none"]
+    parser.add_argument("--left-sensor", choices=sensor_choices, default="pts_2_0")
+    parser.add_argument("--right-sensor", choices=sensor_choices, default="pts_2_0")
+    parser.add_argument("--no-camera", action="store_true", help="卸下侧挂 RealSense D435i")
+    parser.add_argument("--appearance", choices=list_appearances(), default=None)
+    parser.add_argument(
+        "--flange-yaw-deg",
+        type=float,
+        default=DEFAULT_FLANGE_YAW_DEG,
+        help="夹爪相对 Panda link7 末端法兰绕 Z 轴安装偏航角（度，默认 45.0°：对齐 M6 螺孔且 Ready 位姿下相机朝 +X）",
+    )
+    parser.add_argument(
+        "--actuator-mode",
+        choices=("position", "torque"),
+        default="position",
+        help="Panda 臂部执行器模式：position（默认位置伺服）或 torque（纯力矩）",
+    )
+    parser.add_argument("--backlash-rad", type=float, default=None, help="覆盖齿轮回差宽度 (rad)")
+    parser.add_argument("--panda-xml", type=Path, default=None, help="自定义 panda_nohand.xml 路径")
+    parser.add_argument("--check", action="store_true", help="运行装配与闭环闭合自测")
+    parser.add_argument("--grasp-test", action="store_true", help="附加方块抓握与触觉读数验证")
+    parser.add_argument("--render", type=Path, default=None, help="离屏渲染预览图输出路径")
+    parser.add_argument("--viewer", action="store_true", help="打开 MuJoCo 交互式预览窗口")
+    parser.add_argument("--export-xml", type=Path, default=None, help="导出装配后的合并 MJCF")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    left = _normalize_sensor(args.left_sensor)
+    right = _normalize_sensor(args.right_sensor)
+    with_camera = not args.no_camera
+    run_check = args.check or args.grasp_test or not (args.render or args.viewer or args.export_xml)
+
+    try:
+        if run_check:
+            summary = run_self_test(
+                left_sensor=left,
+                right_sensor=right,
+                with_camera=with_camera,
+                appearance=args.appearance,
+                flange_yaw_deg=args.flange_yaw_deg,
+                actuator_mode=args.actuator_mode,
+                backlash_rad=args.backlash_rad,
+                panda_xml=args.panda_xml,
+                grasp_test=args.grasp_test,
+            )
+            tcp_mm = ", ".join(f"{v * 1000:.2f}" for v in summary["tcp_pos_m"])
+            print(
+                f"装配自测通过：总质量 {summary['total_mass_kg']:.3f} kg，"
+                f"nq={summary['nq']}, nu={summary['nu']}，"
+                f"TCP=({tcp_mm}) mm，"
+                f"闭合滑块=({summary['left_slide_m'] * 1000:.2f}, "
+                f"{summary['right_slide_m'] * 1000:.2f}) mm"
+            )
+            if summary["tactile_fz_n"]:
+                fz_desc = ", ".join(f"{k}={v:.2f} N" for k, v in summary["tactile_fz_n"].items())
+                print(f"触觉抓握验证通过：Fz({fz_desc})")
+
+        if args.render or args.viewer or args.export_xml:
+            spec = build_panda_gripper_spec(
+                left_sensor=left,
+                right_sensor=right,
+                with_camera=with_camera,
+                appearance=args.appearance,
+                flange_yaw_deg=args.flange_yaw_deg,
+                actuator_mode=args.actuator_mode,
+                backlash_rad=args.backlash_rad,
+                panda_xml=args.panda_xml,
+            )
+            if args.export_xml:
+                args.export_xml.parent.mkdir(parents=True, exist_ok=True)
+                args.export_xml.write_text(spec.to_xml(), encoding="utf-8")
+                print(f"已导出装配 MJCF：{args.export_xml}")
+            if args.render:
+                out = render_preview(spec, args.render, with_camera=with_camera)
+                print(f"已保存预览图：{out}")
+            if args.viewer:
+                launch_viewer(spec)
+    except (RuntimeError, FileNotFoundError, ValueError) as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

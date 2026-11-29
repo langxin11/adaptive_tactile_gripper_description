@@ -21,6 +21,11 @@ dependencies = [
     "pillow>=10.0",
 ]
 
+[project.optional-dependencies]
+panda = [
+    "robot-descriptions>=1.14",
+]
+
 [project.urls]
 Repository = "https://github.com/langxin11/adaptive_tactile_gripper_description"
 

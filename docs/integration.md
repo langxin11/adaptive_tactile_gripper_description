@@ -49,7 +49,7 @@ xacro "$(ros2 pkg prefix adaptive_tactile_gripper_description)/share/adaptive_ta
     safety_distance="0.02"/>
 ```
 
-> **安装偏航角提示**：原厂 Franka 手爪在 `panda_link8` 上常使用 `rpy="0 0 ${-pi/4}"` 对齐定位销。上机装配后，请对照真机上侧挂 RealSense D435i 与双指开合方向在 RViz2 中核对一次 `rpy` 的绕 Z 旋转角。
+> **安装偏航角提示**：原厂 Franka 手爪在 `panda_link8` 上常使用 `rpy="0 0 ${-pi/4}"` 对齐定位销；本夹爪若按实装朝向使相机在标准 Ready 位姿（`joint7 = +45°`）朝前方工作空间 `+X`、双指左右开合，常用 `rpy="0 0 ${pi/4}"`。上机装配后，请对照真机上侧挂 RealSense D435i 与双指开合方向在 RViz2 中核对一次 `rpy` 的绕 Z 旋转角。
 
 在对应的 MoveIt 2 SRDF（如 `franka_moveit_config/srdf/panda_arm.srdf.xacro`）中引入免碰撞与末端规划组：
 
@@ -175,6 +175,31 @@ reader = TactileForceReader(
 同一类别下的零件可以有不同颜色，例如真机指根的橙色加强片，以及 CAD 中不同颜色的支架。读取 MJCF 时须同时考虑 geom 的 `rgba` 和关联材质。Xacro 已写入每件的最终 RGBA，RViz 随所安装资产显示。要在 ROS 2 中切换整套配色，在描述包源码目录运行 `uv run python tools/build_description.py --appearance cad` 并重新构建、加载该包。默认构建命令会生成真机配色。
 
 天空盒、网格地面、布光与离屏采样由预览脚本创建。下游场景可以直接 `attach` 夹爪，并由宿主模型设置全局渲染参数。新增模组视觉网格时，应在材质库登记规范网格名和类别，构建会检查缺失映射。[外观配置](../config/appearance.yaml)
+
+### 2.5 使用 `robot-descriptions` 装配 Panda 预览与自测
+
+若仅需在本仓库内将夹爪装配到 Franka Emika Panda 机械臂上进行预览或自测，可以通过可选依赖组 `panda` 引入 `robot-descriptions`（不进入核心 `dependencies`，不影响离线环境与 ROS 2 工作区构建）：
+
+```bash
+# 按需安装可选依赖（首次导入 panda_mj_description 会缓存 mujoco_menagerie 资产）
+uv sync --extra panda
+# 运行装配检查与触觉抓握自测
+uv run --extra panda python examples/panda_assembly.py --check --grasp-test
+# 指定异构传感器、安装偏航角与力矩模式
+uv run --extra panda python examples/panda_assembly.py \
+  --left-sensor paxini_m2824 --right-sensor soft_dome \
+  --flange-yaw-deg -45 --actuator-mode torque --check --grasp-test
+# 离屏渲染整机与 D435i 视角 / 启动交互窗口
+uv run --extra panda python examples/panda_assembly.py --render /tmp/panda_preview.png
+uv run --extra panda python examples/panda_assembly.py --viewer
+```
+
+装配时需注意以下 5 点（[examples/panda_assembly.py](../examples/panda_assembly.py) 已内置处理）：
+1. 加载 `panda_mj_description.PACKAGE_PATH` 下的无手爪模型 `panda_nohand.xml`，而非默认带原厂手爪的 `panda.xml`。
+2. 调用 `build_gripper_spec(..., fixed_base=True)` 移除 `base_freejoint`，并通过 `MjSpec.attach(..., prefix="gripper/", frame=...)` 挂载到 `link7` 末端 `pos=[0, 0, 0.107]` 处。
+3. 挂载前先删除 `panda_nohand.xml` 原有的 7 自由度 `home` keyframe，并在装配完成后按新的 `nq` / `nu` 重建，否则直接 `compile()` 会报维度冲突。
+4. `--flange-yaw-deg` 默认值为 `45`（对齐 Panda 4×M6 法兰孔，且在 `joint7 = +45°` 时 D435i 朝外侧工作空间 `+X`、双指左右开合；如需改朝内侧可传 `-45` 或 `-135`，避免 `+135` 与 `link7` 凸台干涉）。
+5. `panda_nohand.xml` 默认 7 个臂关节为高刚度位置伺服执行器（`<general gainprm="4500" ...>`）；若仿真关节力矩/阻抗控制，请切换 `--actuator-mode torque` 将其转为纯力矩执行器并把对应 `home` `ctrl` 置零。
 
 ---
 

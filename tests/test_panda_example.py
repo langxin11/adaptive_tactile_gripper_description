@@ -217,6 +217,26 @@ def test_synthetic_panda_torque_and_heterogeneous_sensors(tmp_path):
     assert np.all(np.isfinite(summary["wrenches"]["right"]))
 
 
+def test_synthetic_panda_render_mounting_diagram(tmp_path):
+    example = _load_panda_example()
+    panda_xml = _write_synthetic_panda(tmp_path)
+    out_stem = tmp_path / "panda_diagram"
+
+    saved = example.render_mounting_diagram(
+        out_stem,
+        left_sensor="pts_2_0",
+        right_sensor="pts_2_0",
+        with_camera=True,
+        panda_xml=panda_xml,
+        dpi=150,
+        light_samples=1,
+    )
+    assert [p.suffix for p in saved] == [".png", ".pdf"]
+    for path in saved:
+        assert path.is_file() and path.stat().st_size > 0
+    assert (get_data_root() / "docs" / "images" / "panda_mounting_yaw45.png").is_file()
+
+
 def test_real_robot_descriptions_panda():
     pytest.importorskip("robot_descriptions")
     example = _load_panda_example()

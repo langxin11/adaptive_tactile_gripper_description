@@ -44,6 +44,33 @@ DEFAULT_FLANGE_YAW_DEG = 45.0
 DEFAULT_PANDA_HOME_QPOS = (0.0, 0.0, 0.0, -1.57079, 0.0, 1.57079, -0.7853)
 GRIPPER_PREFIX = "gripper/"
 
+# 面向中文论文出版图的笛卡尔三轴配色与排版参数
+_XYZ_COLORS = {"x": "#D55E00", "y": "#009E73", "z": "#005596"}
+_SLATE_DARK_RGB = (0.176, 0.208, 0.251)
+_SLATE_MID_RGB = (0.188, 0.220, 0.263)
+_SLATE_LIGHT_RGB = (0.192, 0.224, 0.267)
+_CN_THESIS_RC: dict[str, Any] = {
+    "figure.facecolor": "white",
+    "savefig.facecolor": "white",
+    "pdf.fonttype": 42,
+    "ps.fonttype": 42,
+    "svg.fonttype": "none",
+    "font.family": "serif",
+    "font.serif": [
+        "SimSun",
+        "Songti SC",
+        "Noto Serif CJK SC",
+        "Noto Serif CJK JP",
+        "AR PL UMing CN",
+        "Times New Roman",
+        "Liberation Serif",
+        "DejaVu Serif",
+    ],
+    "mathtext.fontset": "stix",
+    "axes.unicode_minus": False,
+    "axes.titleweight": "normal",
+}
+
 _MISSING_PANDA_MSG = (
     "未安装可选依赖 `robot-descriptions`（所属 extra: `panda`）。\n"
     "请先在源码仓库运行：\n"
@@ -461,6 +488,594 @@ def render_preview(
     return out_path
 
 
+def _hex_to_rgba(hex_color: str, alpha: float = 1.0) -> list[float]:
+    h = hex_color.lstrip("#")
+    return [int(h[i : i + 2], 16) / 255.0 for i in (0, 2, 4)] + [alpha]
+
+
+def _build_slate_diagram_model(
+    *,
+    left_sensor: str | None,
+    right_sensor: str | None,
+    with_camera: bool,
+    appearance: str | None,
+    flange_yaw_deg: float,
+    backlash_rad: float | None,
+    panda_xml: str | Path | None,
+    prefix: str,
+    joint7_deg: float,
+    transparent_bodies: tuple[str, ...],
+    alpha: float,
+) -> tuple[Any, Any]:
+    spec = build_panda_gripper_spec(
+        left_sensor=left_sensor,
+        right_sensor=right_sensor,
+        with_camera=with_camera,
+        appearance=appearance,
+        flange_yaw_deg=flange_yaw_deg,
+        backlash_rad=backlash_rad,
+        with_floor=False,
+        panda_xml=panda_xml,
+        prefix=prefix,
+    )
+    for light in spec.worldbody.lights:
+        light.castshadow = False
+
+    spec.visual.headlight.ambient = [0.22, 0.23, 0.26]
+    spec.visual.headlight.diffuse = [0.22, 0.22, 0.22]
+    spec.visual.headlight.specular = [0.0, 0.0, 0.0]
+    spec.visual.quality.offsamples = 8
+    spec.visual.quality.shadowsize = 4096
+    spec.visual.map.fogstart = 2.6
+    spec.visual.map.fogend = 6.2
+
+    dark = np.array(_SLATE_DARK_RGB, dtype=float)
+    mid = np.array(_SLATE_MID_RGB, dtype=float)
+    light = np.array(_SLATE_LIGHT_RGB, dtype=float)
+    fog_rgb = (mid * 0.88).tolist()
+    spec.visual.rgba.fog = [*fog_rgb, 1.0]
+    spec.visual.rgba.haze = [*fog_rgb, 1.0]
+
+    spec.add_texture(
+        name="diagram_slate_sky",
+        type=_mj.mjtTexture.mjTEXTURE_SKYBOX,
+        builtin=_mj.mjtBuiltin.mjBUILTIN_GRADIENT,
+        width=256,
+        height=1536,
+        rgb1=(dark * 0.78).tolist(),
+        rgb2=(mid * 0.95).tolist(),
+    )
+    spec.add_texture(
+        name="diagram_slate_grid",
+        type=_mj.mjtTexture.mjTEXTURE_2D,
+        builtin=_mj.mjtBuiltin.mjBUILTIN_CHECKER,
+        width=256,
+        height=256,
+        rgb1=np.clip(light * 1.18, 0.0, 1.0).tolist(),
+        rgb2=np.clip(dark * 1.12, 0.0, 1.0).tolist(),
+    )
+    floor_mat = spec.add_material(
+        name="diagram_slate_floor_mat",
+        texrepeat=[8, 8],
+        texuniform=True,
+        specular=0.02,
+        shininess=0.08,
+        reflectance=0.02,
+    )
+    floor_mat.textures[_mj.mjtTextureRole.mjTEXROLE_RGB] = "diagram_slate_grid"
+    spec.worldbody.add_geom(
+        name="floor",
+        type=_mj.mjtGeom.mjGEOM_PLANE,
+        size=[0.0, 0.0, 0.05],
+        pos=[0.0, 0.0, 0.0],
+        material=floor_mat.name,
+        contype=0,
+        conaffinity=0,
+    )
+    spec.worldbody.add_light(
+        name="diagram_key_light",
+        pos=[1.4, -1.2, 2.2],
+        dir=[-0.52, 0.44, -0.73],
+        type=_mj.mjtLightType.mjLIGHT_DIRECTIONAL,
+        diffuse=[0.56, 0.55, 0.53],
+        specular=[0.16, 0.16, 0.15],
+        castshadow=True,
+    )
+    spec.worldbody.add_light(
+        name="diagram_fill_light",
+        pos=[-1.3, -0.5, 1.4],
+        dir=[0.65, 0.25, -0.60],
+        type=_mj.mjtLightType.mjLIGHT_DIRECTIONAL,
+        diffuse=[0.20, 0.23, 0.28],
+        specular=[0.06, 0.07, 0.09],
+        castshadow=False,
+    )
+    spec.worldbody.add_light(
+        name="diagram_rim_light",
+        pos=[-1.0, 1.3, 1.5],
+        dir=[0.45, -0.60, -0.55],
+        type=_mj.mjtLightType.mjLIGHT_DIRECTIONAL,
+        diffuse=[0.24, 0.27, 0.31],
+        specular=[0.10, 0.11, 0.13],
+        castshadow=False,
+    )
+
+    model = spec.compile()
+    trans_ids = {
+        model.body(name).id
+        for name in transparent_bodies
+        if _mj.mj_name2id(model, _mj.mjtObj.mjOBJ_BODY, name) >= 0
+    }
+    for gid in range(model.ngeom):
+        if model.geom_bodyid[gid] in trans_ids and model.geom_group[gid] == 2:
+            mat_id = int(model.geom_matid[gid])
+            if mat_id >= 0:
+                rgba = model.mat_rgba[mat_id].copy()
+                model.geom_matid[gid] = -1
+            else:
+                rgba = model.geom_rgba[gid].copy()
+            rgba[3] = alpha
+            model.geom_rgba[gid] = rgba
+
+    data = _mj.MjData(model)
+    _mj.mj_resetDataKeyframe(model, data, model.key("home").id)
+    data.qpos[6] = float(np.deg2rad(joint7_deg))
+    _mj.mj_forward(model, data)
+    return model, data
+
+
+def _add_scene_arrow(
+    scene: Any, p0: np.ndarray, tip: np.ndarray, hex_color: str, radius: float
+) -> None:
+    if scene.ngeom >= scene.maxgeom:
+        return
+    p0_arr = np.asarray(p0, dtype=np.float64)
+    tip_arr = np.asarray(tip, dtype=np.float64)
+    # MuJoCo mjv_connector 渲染 mjGEOM_ARROW 时视觉长度为传入矢量的一半，故翻倍以对齐尖端
+    p1_arr = p0_arr + 2.0 * (tip_arr - p0_arr)
+    geom = scene.geoms[scene.ngeom]
+    _mj.mjv_initGeom(
+        geom,
+        _mj.mjtGeom.mjGEOM_ARROW,
+        np.zeros(3),
+        np.zeros(3),
+        np.eye(3).flatten(),
+        np.asarray(_hex_to_rgba(hex_color, 1.0), dtype=np.float32),
+    )
+    _mj.mjv_connector(geom, _mj.mjtGeom.mjGEOM_ARROW, radius, p0_arr, p1_arr)
+    scene.ngeom += 1
+
+
+def _add_scene_sphere(scene: Any, pos: np.ndarray, hex_color: str, radius: float) -> None:
+    if scene.ngeom >= scene.maxgeom:
+        return
+    geom = scene.geoms[scene.ngeom]
+    _mj.mjv_initGeom(
+        geom,
+        _mj.mjtGeom.mjGEOM_SPHERE,
+        np.array([radius, radius, radius]),
+        np.asarray(pos, dtype=np.float64),
+        np.eye(3).flatten(),
+        np.asarray(_hex_to_rgba(hex_color, 1.0), dtype=np.float32),
+    )
+    scene.ngeom += 1
+
+
+def _project_world_point(
+    pt_world: np.ndarray, scene_cam: Any, model: Any, width: int, height: int
+) -> tuple[float, float]:
+    pos = np.asarray(scene_cam.pos, dtype=float)
+    forward = np.asarray(scene_cam.forward, dtype=float)
+    up = np.asarray(scene_cam.up, dtype=float)
+    right = np.cross(forward, up)
+    rel = np.asarray(pt_world, dtype=float) - pos
+    z = float(np.dot(rel, forward))
+    x = float(np.dot(rel, right))
+    y = float(np.dot(rel, up))
+    fovy = np.deg2rad(float(model.vis.global_.fovy))
+    focal = 0.5 * height / np.tan(0.5 * fovy)
+    return 0.5 * width + focal * (x / z), 0.5 * height - focal * (y / z)
+
+
+def _render_diagram_panel(
+    model: Any,
+    data: Any,
+    *,
+    lookat: list[float],
+    distance: float,
+    azimuth: float,
+    elevation: float,
+    arrows: list[tuple[np.ndarray, np.ndarray, str, float]],
+    spheres: list[tuple[np.ndarray, str, float]],
+    proj_targets: dict[str, np.ndarray],
+    size: tuple[int, int] = (1400, 1120),
+    light_samples: int = 12,
+) -> tuple[np.ndarray, dict[str, tuple[float, float]]]:
+    width, height = size
+    model.vis.global_.offwidth = max(int(model.vis.global_.offwidth), width)
+    model.vis.global_.offheight = max(int(model.vis.global_.offheight), height)
+    cam = _mj.MjvCamera()
+    _mj.mjv_defaultCamera(cam)
+    cam.lookat[:] = lookat
+    cam.distance = distance
+    cam.azimuth = azimuth
+    cam.elevation = elevation
+
+    renderer = _mj.Renderer(model, height=height, width=width)
+    try:
+        opt = _mj.MjvOption()
+        _mj.mjv_defaultOption(opt)
+        opt.geomgroup[2] = 1
+        opt.geomgroup[3] = 0
+        opt.frame = _mj.mjtFrame.mjFRAME_NONE
+        renderer.update_scene(data, camera=cam, scene_option=opt)
+        renderer.scene.flags[_mj.mjtRndFlag.mjRND_SHADOW] = True
+        renderer.scene.flags[_mj.mjtRndFlag.mjRND_FOG] = True
+
+        for pos, color, radius in spheres:
+            _add_scene_sphere(renderer.scene, pos, color, radius)
+        for p0, tip, color, radius in arrows:
+            _add_scene_arrow(renderer.scene, p0, tip, color, radius)
+
+        gl_cam = renderer.scene.camera[0]
+        pts = {
+            key: _project_world_point(pt, gl_cam, model, width, height)
+            for key, pt in proj_targets.items()
+        }
+
+        shadow_lights = [
+            light for light in renderer.scene.lights[: renderer.scene.nlight] if light.castshadow
+        ]
+        if shadow_lights and light_samples > 1:
+            key = shadow_lights[0]
+            base_dir = key.dir.copy()
+            ref_up = (
+                np.array([0.0, 0.0, 1.0]) if abs(base_dir[2]) < 0.95 else np.array([1.0, 0.0, 0.0])
+            )
+            tangent = np.cross(base_dir, ref_up)
+            tangent /= np.linalg.norm(tangent)
+            bitangent = np.cross(base_dir, tangent)
+            accum = np.zeros((height, width, 3), dtype=np.float32)
+            for idx in range(light_samples):
+                angle = idx * np.pi * (3.0 - np.sqrt(5.0))
+                radius_s = 0.24 * np.sqrt((idx + 0.5) / light_samples)
+                sample = base_dir + radius_s * (np.cos(angle) * tangent + np.sin(angle) * bitangent)
+                key.dir[:] = sample / np.linalg.norm(sample)
+                accum += renderer.render()
+            img = np.rint(accum / light_samples).astype(np.uint8)
+        else:
+            img = renderer.render().copy()
+    finally:
+        renderer.close()
+    return img, pts
+
+
+def render_mounting_diagram(
+    out_path: Path,
+    *,
+    left_sensor: str | None = "pts_2_0",
+    right_sensor: str | None = "pts_2_0",
+    with_camera: bool = True,
+    appearance: str | None = None,
+    flange_yaw_deg: float = DEFAULT_FLANGE_YAW_DEG,
+    joint7_deg: float = 45.0,
+    backlash_rad: float | None = None,
+    panda_xml: str | Path | None = None,
+    prefix: str = GRIPPER_PREFIX,
+    dpi: int = 600,
+    light_samples: int = 12,
+) -> list[Path]:
+    """渲染带半透明基座坐标系与腕部特写的双栏论文级装配示意图（支持 PNG / 矢量 PDF）。
+
+    若 ``out_path`` 后缀为 ``.png`` 或 ``.pdf``，仅导出对应格式；若无后缀则同时导出
+    ``600 DPI`` PNG 与 Type 42 矢量 PDF。
+    """
+    os.environ.setdefault("MUJOCO_GL", "egl")
+    matplotlib = importlib.import_module("matplotlib")
+    matplotlib.use("Agg")
+    plt = importlib.import_module("matplotlib.pyplot")
+
+    cx, cy, cz = _XYZ_COLORS["x"], _XYZ_COLORS["y"], _XYZ_COLORS["z"]
+
+    m_full, d_full = _build_slate_diagram_model(
+        left_sensor=left_sensor,
+        right_sensor=right_sensor,
+        with_camera=with_camera,
+        appearance=appearance,
+        flange_yaw_deg=flange_yaw_deg,
+        backlash_rad=backlash_rad,
+        panda_xml=panda_xml,
+        prefix=prefix,
+        joint7_deg=joint7_deg,
+        transparent_bodies=("link0", "link1"),
+        alpha=0.36,
+    )
+    origin = np.array([0.0, 0.0, 0.008])
+    x_tip = origin + np.array([0.27, 0.0, 0.0])
+    y_tip = origin + np.array([0.0, 0.27, 0.0])
+    z_tip = origin + np.array([0.0, 0.0, 0.26])
+
+    tcp_pos = d_full.site(f"{prefix}tcp").xpos.copy()
+    fin_mid = tcp_pos + np.array([0.0, 0.0, -0.055])
+    fin_yp = fin_mid + np.array([0.0, 0.08, 0.0])
+    fin_ym = fin_mid + np.array([0.0, -0.08, 0.0])
+
+    arrows_a: list[tuple[np.ndarray, np.ndarray, str, float]] = [
+        (origin, x_tip, cx, 0.0105),
+        (origin, y_tip, cy, 0.0105),
+        (origin, z_tip, cz, 0.0105),
+        (fin_mid, fin_yp, cy, 0.0070),
+        (fin_mid, fin_ym, cy, 0.0070),
+    ]
+    proj_a: dict[str, np.ndarray] = {
+        "origin": origin,
+        "x": x_tip,
+        "y": y_tip,
+        "z": z_tip,
+        "fin": fin_ym,
+    }
+    if with_camera:
+        cam_opt = d_full.site(f"{prefix}cam_d435i_color_optical_frame").xpos.copy()
+        cam_a0 = cam_opt + np.array([0.02, 0.0, 0.0])
+        cam_a1 = cam_a0 + np.array([0.11, 0.0, 0.0])
+        arrows_a.append((cam_a0, cam_a1, cx, 0.0075))
+        proj_a["cam"] = cam_a1
+
+    img_a, pts_a = _render_diagram_panel(
+        m_full,
+        d_full,
+        lookat=[0.27, 0.04, 0.41],
+        distance=1.38,
+        azimuth=130.0,
+        elevation=-21.0,
+        arrows=arrows_a,
+        spheres=[(origin, "#E5E7EB", 0.014)],
+        proj_targets=proj_a,
+        light_samples=light_samples,
+    )
+
+    m_wrist, d_wrist = _build_slate_diagram_model(
+        left_sensor=left_sensor,
+        right_sensor=right_sensor,
+        with_camera=with_camera,
+        appearance=appearance,
+        flange_yaw_deg=flange_yaw_deg,
+        backlash_rad=backlash_rad,
+        panda_xml=panda_xml,
+        prefix=prefix,
+        joint7_deg=joint7_deg,
+        transparent_bodies=(),
+        alpha=1.0,
+    )
+    link7_pos = d_wrist.body("link7").xpos.copy()
+    flange_pos = d_wrist.body(f"{prefix}base").xpos.copy()
+    tcp_w = d_wrist.site(f"{prefix}tcp").xpos.copy()
+    r7 = d_wrist.body("link7").xmat.reshape(3, 3)
+    pod_pt = link7_pos + r7 @ np.array([0.06, 0.06, 0.082])
+
+    w_fin_mid = tcp_w + np.array([0.0, 0.0, -0.036])
+    w_fin_yp = w_fin_mid + np.array([0.0, 0.055, 0.0])
+    w_fin_ym = w_fin_mid + np.array([0.0, -0.055, 0.0])
+    arrows_b: list[tuple[np.ndarray, np.ndarray, str, float]] = [
+        (w_fin_mid, w_fin_yp, cy, 0.0055),
+        (w_fin_mid, w_fin_ym, cy, 0.0055),
+    ]
+    proj_b: dict[str, np.ndarray] = {
+        "pod": pod_pt,
+        "flange": flange_pos + np.array([-0.03, -0.03, 0.0]),
+        "fin_tip": w_fin_mid,
+    }
+    if with_camera:
+        cam_w = d_wrist.site(f"{prefix}cam_d435i_color_optical_frame").xpos.copy()
+        w_cam0 = cam_w + np.array([0.015, 0.0, 0.0])
+        w_cam1 = w_cam0 + np.array([0.075, 0.0, 0.0])
+        arrows_b.append((w_cam0, w_cam1, cx, 0.006))
+        proj_b["cam_tip"] = w_cam1
+
+    img_b, pts_b = _render_diagram_panel(
+        m_wrist,
+        d_wrist,
+        lookat=[0.55, 0.00, 0.54],
+        distance=0.62,
+        azimuth=135.0,
+        elevation=-18.0,
+        arrows=arrows_b,
+        spheres=[],
+        proj_targets=proj_b,
+        light_samples=light_samples,
+    )
+
+    yaw_label = f"{flange_yaw_deg:+g}"
+    j7_label = f"{joint7_deg:+g}"
+    suffix = out_path.suffix.lower()
+    if suffix in (".png", ".pdf"):
+        targets = [(out_path, suffix.lstrip("."))]
+    else:
+        targets = [(out_path.with_suffix(".png"), "png"), (out_path.with_suffix(".pdf"), "pdf")]
+
+    with matplotlib.rc_context(_CN_THESIS_RC):
+        fig, axes = plt.subplots(
+            nrows=1,
+            ncols=2,
+            figsize=(5.80, 5.80 * 0.45),
+            gridspec_kw={"wspace": 0.05},
+        )
+        fig.patch.set_facecolor("#FFFFFF")
+        for ax, img in zip(axes, (img_a, img_b), strict=True):
+            ax.imshow(img)
+            ax.set_facecolor("#FFFFFF")
+            ax.set_xticks([])
+            ax.set_yticks([])
+            for spine in ax.spines.values():
+                spine.set_visible(True)
+                spine.set_color("#94A3B8")
+                spine.set_linewidth(0.6)
+
+        box_kw = {"boxstyle": "round,pad=0.18", "facecolor": "#FFFFFF", "alpha": 0.95, "lw": 0.75}
+        arrow_light = {
+            "arrowstyle": "->",
+            "color": "#F1F5F9",
+            "lw": 0.95,
+            "shrinkA": 2,
+            "shrinkB": 4,
+        }
+        cx_arr, cy_arr, cz_arr = "#F97316", "#34D399", "#60A5FA"
+
+        ax0 = axes[0]
+        ax0.annotate(
+            r"$+Z_0$（向上）",
+            xy=pts_a["z"],
+            xytext=(215, 620),
+            color=cz,
+            fontsize=7.6,
+            ha="center",
+            va="center",
+            bbox={**box_kw, "edgecolor": cz},
+            arrowprops={
+                "arrowstyle": "->",
+                "color": cz_arr,
+                "lw": 0.95,
+                "shrinkA": 2,
+                "shrinkB": 5,
+            },
+        )
+        ax0.annotate(
+            r"$+Y_0$（左侧）",
+            xy=pts_a["y"],
+            xytext=(940, 760),
+            color=cy,
+            fontsize=7.6,
+            ha="center",
+            va="center",
+            bbox={**box_kw, "edgecolor": cy},
+            arrowprops={
+                "arrowstyle": "->",
+                "color": cy_arr,
+                "lw": 0.95,
+                "shrinkA": 2,
+                "shrinkB": 5,
+            },
+        )
+        ax0.annotate(
+            r"$+X_0$（前方）",
+            xy=pts_a["x"],
+            xytext=(965, 1020),
+            color=cx,
+            fontsize=7.6,
+            ha="center",
+            va="center",
+            bbox={**box_kw, "edgecolor": cx},
+            arrowprops={
+                "arrowstyle": "->",
+                "color": cx_arr,
+                "lw": 0.95,
+                "shrinkA": 2,
+                "shrinkB": 5,
+            },
+        )
+        ax0.annotate(
+            r"基座原点 $O_0(0,0,0)$",
+            xy=pts_a["origin"],
+            xytext=(265, 1010),
+            fontsize=7.5,
+            color="#111827",
+            ha="center",
+            va="center",
+            bbox={**box_kw, "edgecolor": "#64748B"},
+            arrowprops=arrow_light,
+        )
+        if with_camera:
+            ax0.text(
+                1175,
+                600,
+                "D435i\n" + r"朝 $+X_0$",
+                color=cx,
+                fontsize=7.4,
+                ha="center",
+                va="center",
+                bbox={**box_kw, "edgecolor": cx},
+            )
+        ax0.set_title(rf"(a) 整机装配与基座坐标系（$q_7 = {j7_label}^\circ$）", fontsize=8.8, pad=5)
+
+        ax1 = axes[1]
+        ax1.annotate(
+            r"$\mathrm{link7}$ 凸台",
+            xy=pts_b["pod"],
+            xytext=(265, 250),
+            fontsize=7.6,
+            color="#111827",
+            ha="center",
+            va="center",
+            bbox={**box_kw, "edgecolor": "#64748B"},
+            arrowprops=arrow_light,
+        )
+        ax1.annotate(
+            f"法兰偏航 ${yaw_label}^\\circ$\n($\\Delta z = 0.107\\,\\mathrm{{m}}$)",
+            xy=pts_b["flange"],
+            xytext=(270, 565),
+            fontsize=7.5,
+            color="#111827",
+            ha="center",
+            va="center",
+            bbox={**box_kw, "edgecolor": "#64748B"},
+            arrowprops=arrow_light,
+        )
+        if with_camera and "cam_tip" in pts_b:
+            ax1.annotate(
+                r"D435i 朝 $+X_0$",
+                xy=pts_b["cam_tip"],
+                xytext=(1120, 690),
+                color=cx,
+                fontsize=7.6,
+                ha="center",
+                va="center",
+                bbox={**box_kw, "edgecolor": cx},
+                arrowprops={
+                    "arrowstyle": "->",
+                    "color": cx_arr,
+                    "lw": 0.95,
+                    "shrinkA": 2,
+                    "shrinkB": 6,
+                },
+            )
+        ax1.annotate(
+            r"双指开合 $\pm Y_0$",
+            xy=pts_b["fin_tip"],
+            xytext=(860, 1015),
+            color=cy,
+            fontsize=7.6,
+            ha="center",
+            va="center",
+            bbox={**box_kw, "edgecolor": cy},
+            arrowprops={
+                "arrowstyle": "->",
+                "color": cy_arr,
+                "lw": 0.95,
+                "shrinkA": 2,
+                "shrinkB": 8,
+            },
+        )
+        ax1.set_title(
+            rf"(b) 腕部法兰安装特写（$\Delta\psi = {yaw_label}^\circ$）", fontsize=8.8, pad=5
+        )
+
+        saved: list[Path] = []
+        for path, fmt in targets:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fig.savefig(
+                path,
+                format=fmt,
+                dpi=dpi if fmt == "png" else None,
+                bbox_inches="tight",
+                pad_inches=0.06,
+                facecolor="white",
+                edgecolor="none",
+            )
+            saved.append(path)
+        plt.close(fig)
+    return saved
+
+
 def launch_viewer(spec: Any) -> None:
     """打开 MuJoCo 交互式窗口查看装配后的 Panda + 夹爪模型。"""
     viewer = importlib.import_module("mujoco.viewer")
@@ -499,6 +1114,18 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--check", action="store_true", help="运行装配与闭环闭合自测")
     parser.add_argument("--grasp-test", action="store_true", help="附加方块抓握与触觉读数验证")
     parser.add_argument("--render", type=Path, default=None, help="离屏渲染预览图输出路径")
+    parser.add_argument(
+        "--render-diagram",
+        type=Path,
+        default=None,
+        help="渲染双栏论文级装配坐标系示意图（支持 .png/.pdf，省略后缀时同时导出两种格式）",
+    )
+    parser.add_argument(
+        "--diagram-joint7-deg",
+        type=float,
+        default=45.0,
+        help="装配坐标系示意图中的 joint7 角度（度，默认 45.0°）",
+    )
     parser.add_argument("--viewer", action="store_true", help="打开 MuJoCo 交互式预览窗口")
     parser.add_argument("--export-xml", type=Path, default=None, help="导出装配后的合并 MJCF")
     return parser
@@ -510,7 +1137,8 @@ def main(argv: list[str] | None = None) -> int:
     left = _normalize_sensor(args.left_sensor)
     right = _normalize_sensor(args.right_sensor)
     with_camera = not args.no_camera
-    run_check = args.check or args.grasp_test or not (args.render or args.viewer or args.export_xml)
+    has_output = bool(args.render or args.render_diagram or args.viewer or args.export_xml)
+    run_check = args.check or args.grasp_test or not has_output
 
     try:
         if run_check:
@@ -536,6 +1164,20 @@ def main(argv: list[str] | None = None) -> int:
             if summary["tactile_fz_n"]:
                 fz_desc = ", ".join(f"{k}={v:.2f} N" for k, v in summary["tactile_fz_n"].items())
                 print(f"触觉抓握验证通过：Fz({fz_desc})")
+
+        if args.render_diagram:
+            outputs = render_mounting_diagram(
+                args.render_diagram,
+                left_sensor=left,
+                right_sensor=right,
+                with_camera=with_camera,
+                appearance=args.appearance,
+                flange_yaw_deg=args.flange_yaw_deg,
+                joint7_deg=args.diagram_joint7_deg,
+                backlash_rad=args.backlash_rad,
+                panda_xml=args.panda_xml,
+            )
+            print("已保存装配示意图：" + ", ".join(str(p) for p in outputs))
 
         if args.render or args.viewer or args.export_xml:
             spec = build_panda_gripper_spec(

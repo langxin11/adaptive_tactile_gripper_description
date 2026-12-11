@@ -228,6 +228,24 @@
       "b79c6d4e7ffa243a18bf0eb9b9e9bc59b8a5a689723803c501bcfd438da5ccf6"
     ]
   ],
+  "mjcf/sensors/paxini_m2824.xml": [
+    [
+      "compiler",
+      "9c8696d22641e37dd6b29435a34d9c135b8189d04e7db82ac80c82e0c09bfda8"
+    ],
+    [
+      "default",
+      "6b8c379687593f215355a86dbfdf8629e5846b486a959f18101c5abd616dc947"
+    ],
+    [
+      "worldbody",
+      "662e39b3785ecde17566b9e059c7a5ee2f5f31ca97c9df65f79e7bd2d00a55d9"
+    ],
+    [
+      "asset",
+      "a8fe1d92b0adb081075d2c1074f5c4eb4bbe33402a8a8071715aff6031ef678b"
+    ]
+  ],
   "mjcf/sensors/pts_2_0.xml": [
     [
       "compiler",
@@ -244,6 +262,24 @@
     [
       "asset",
       "f33e17e8a0ae14abc78f0a33b92519eef25ddf79a15a48605af9ad5e379b960d"
+    ]
+  ],
+  "mjcf/sensors/soft_dome.xml": [
+    [
+      "compiler",
+      "9c8696d22641e37dd6b29435a34d9c135b8189d04e7db82ac80c82e0c09bfda8"
+    ],
+    [
+      "default",
+      "6b8c379687593f215355a86dbfdf8629e5846b486a959f18101c5abd616dc947"
+    ],
+    [
+      "worldbody",
+      "09898c7666ed067097cd6397f36a0ca4019e043119eded923f307dfe7b461d94"
+    ],
+    [
+      "asset",
+      "f7e7d67710ba3ea41ac651ee596472d164faa6068ae69d4ffad75c5f424d7209"
     ]
   ]
 }

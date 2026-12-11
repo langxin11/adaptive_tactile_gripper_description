@@ -1,4 +1,4 @@
-"""用 335f584 的分区摘要守护全部随包 MJCF 的物理描述。"""
+"""用分区摘要基线守护全部随包 MJCF 的物理描述。"""
 
 import hashlib
 import json
@@ -9,7 +9,7 @@ import pytest
 
 from adaptive_tactile_gripper_description import get_data_root
 
-BASELINE = json.loads(Path(__file__).with_name("physics_335f584.json").read_text())
+BASELINE = json.loads(Path(__file__).with_name("physics_baseline.json").read_text())
 
 
 def physics_summary(source):
@@ -37,6 +37,12 @@ def physics_summary(source):
             value = hashlib.sha256(canonical.encode()).hexdigest()
         result.append([section.tag, value])
     return result
+
+
+def test_baseline_covers_all_mjcf_files():
+    root = get_data_root()
+    mjcf_files = {p.relative_to(root).as_posix() for p in (root / "mjcf").rglob("*.xml")}
+    assert set(BASELINE) == mjcf_files
 
 
 @pytest.mark.parametrize("path", sorted(BASELINE))

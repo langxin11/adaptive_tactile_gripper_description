@@ -311,12 +311,12 @@ def build_gripper_spec(
     参数
         left_sensor: 左指传感器模组名（如 ``pts_2_0``、``flat_pad``、``paxini_m2824``、``soft_dome``），``None`` 或 ``"none"`` 不挂传感器。
         right_sensor: 右指传感器模组名，语义同 ``left_sensor``。
-        appearance: 外观预设名；省略时沿用资产自带的材质。
         with_camera: 是否挂载侧置 RealSense D435i 支架与相机。
         fixed_base: 为 True 时移除 ``base_freejoint``，便于直接挂载到地面或机械臂法兰。
         backlash_rad: 可选覆盖 ``gripper_backlash`` 回差总宽度 (rad)；<=0 时移除回差关节。
         slide_frictionloss_n: 可选覆盖左右滑块 ``frictionloss`` (N)。
         drive_frictionloss_nm: 可选覆盖 ``gripper_drive`` 摩擦 (N·m)。
+        appearance: 外观预设名；省略时沿用资产自带的材质。
 
     返回
         可直接 ``compile()`` 或被上层场景 ``attach()`` 的 ``mujoco.MjSpec``。

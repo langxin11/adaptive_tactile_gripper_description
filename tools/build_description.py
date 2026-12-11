@@ -3,7 +3,7 @@
 
 包含基于二进制 STL 多面体体积矩积分的刚体惯量计算、以实测整机总质量 686 g 约束的
 均匀填充惯量估计（手指 PLA + 结构件 PLA-CF）、标准 DM-J4310P-2EC 与 RealSense D435i
-模型参数对齐，以及 PTS 2.0 球体碰撞几何定义。
+模型参数对齐，以及 `pts_2_0`、`flat_pad`、`paxini_m2824` 与 `soft_dome` 传感器模组的碰撞和测量几何定义。
 """
 
 from __future__ import annotations
@@ -2651,7 +2651,7 @@ def _write_specs(
     def flow(value: object) -> str:
         return yaml.safe_dump(value, default_flow_style=True, sort_keys=False, width=1000).strip()
 
-    specs_yaml = f"""# 自适应触觉夹爪（Onshape B1）统一规格
+    specs_yaml = f"""# 自适应触觉夹爪统一规格
 source:
   platform: onshape
   document_id: ee6a871f9e00fc227503180b

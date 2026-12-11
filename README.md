@@ -4,11 +4,11 @@
 
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776ab) ![MuJoCo ≥3.10](https://img.shields.io/badge/MuJoCo-%E2%89%A53.10-34654d) ![ROS 2 Jazzy](https://img.shields.io/badge/ROS_2-Jazzy-22314e) ![MIT](https://img.shields.io/badge/License-MIT-blue) [![CI](https://github.com/langxin11/adaptive_tactile_gripper_description/actions/workflows/ci.yml/badge.svg)](https://github.com/langxin11/adaptive_tactile_gripper_description/actions)
 
-DM4310 曲柄滑块夹爪的统一描述包，从同一份 Onshape B1 装配生成 MuJoCo 与 ROS 2 模型。
+DM4310（DM-J4310P-2EC）曲柄滑块自适应触觉夹爪描述包，从同一份 Onshape CAD 装配生成 MuJoCo 与 ROS 2 模型。
 
 ## 特性
 
-- 左右指尖可独立选用九触点 PTS 2.0、135 测点 PaXini M2824、六轴 F/T 柔性球冠 `soft_dome`、平垫或空载，侧置 D435i 可拆卸。
+- 左右指尖可独立选用 3×3（9 测点）PTS 2.0、135 测点 PaXini M2824、六轴 F/T 柔性球冠 `soft_dome`、平垫或空载，侧置 D435i 可拆卸。
 - MuJoCo 描述闭环、回差与触觉碰撞，Xacro 与 SRDF 提供 MoveIt 2 规划接口。
 - 真机与 CAD 外观支持按实例切换，共享机构、质量和碰撞参数。
 
@@ -80,6 +80,10 @@ uv run atg-description render
 
 ![闭环闭合序列](docs/images/closure_sequence.png)
 
+### Franka Panda 整机装配与基座坐标系（默认 `+45°` 法兰偏航）
+
+![Franka Panda + 夹爪默认 +45° 装配与基座坐标系](docs/images/panda_mounting_yaw45.png)
+
 ---
 
 ## 图表
@@ -102,7 +106,7 @@ uv run atg-description render
 
 ## 开发与检查
 
-准备 Python 3.12、uv 与 Noto Sans CJK 字体（Pyright 已包含在 `dev` 依赖组中）。如需在本地用 `robot-descriptions` 预览 Panda + 夹爪装配，可按需运行 `uv run --extra panda python examples/panda_assembly.py --check --grasp-test`。完整资产重建还需要原始 Onshape 导出，在仓库根目录准备后运行检查。
+准备 Python 3.12、uv 与 Noto Sans CJK 字体（Pyright 已包含在 `dev` 依赖组中）。如需在本地用 `robot-descriptions` 预览 Panda + 夹爪装配，可按需运行 `uv run --extra panda python examples/panda_assembly.py --check --grasp-test`。完整资产重建需要原始 Onshape 导出；在仓库根目录准备好导出资产后，按以下命令重建并运行检查。
 
 ```bash
 python3 tools/setup_onshape_key.py

@@ -380,7 +380,7 @@ def test_only_drive_has_armature(variant):
 
 
 @pytest.mark.parametrize("variant", ["gripper", "gripper_no_camera"])
-def test_attach_prebuilt_like_tactile_grasp(variant):
+def test_attach_prebuilt_to_moving_carrier(variant):
     """按下游方式仅删除 freejoint，验证能挂到非世界层的移动载体下。"""
     path = get_mjcf_path(variant)
     root = ET.parse(path).getroot()
@@ -520,7 +520,7 @@ def test_external_probe_at_mesh_extrema(expand_xacro, body_name, link_suffix):
 
         extrema = np.r_[vertices.argmin(axis=0), vertices.argmax(axis=0)]
         if mesh.name == "finger_brace":
-            # 加测复审发现漏检的支撑片顶点及其右侧对称点。
+            # 额外验证支撑片边角顶点及其右侧对称点的包络覆盖。
             reported = np.array([-0.076432, 0.017, 0.0947])
             if body_name == "right_finger":
                 reported[:2] *= -1

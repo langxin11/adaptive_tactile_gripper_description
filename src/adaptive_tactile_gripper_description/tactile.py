@@ -441,7 +441,7 @@ def _grid_indices(layout: dict[str, Any]) -> np.ndarray:
 
 
 def _convex_hull_indices(xy: np.ndarray) -> tuple[np.ndarray, bool]:
-    """Return the counterclockwise hull (preserving collinear edge points) and collinearity flag."""
+    """返回逆时针凸包顶点索引（保留共线边界点）以及是否全部共线。"""
     points, indices = np.unique(xy, axis=0, return_index=True)
     if len(points) <= 2:
         return indices, True
@@ -532,7 +532,7 @@ def _pad_frame_in_geom(
     site_pos_in_geom: np.ndarray,
     site_rot_in_geom: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Derive sensing tangent frame & inward normal from the pad collision geom."""
+    """从感应垫碰撞体几何推算其切平面坐标系及指向垫内的法向。"""
     gtype = int(model.geom_type[pad_gid])
     if gtype == int(_mj.mjtGeom.mjGEOM_BOX):
         half = np.asarray(model.geom_size[pad_gid], dtype=np.float64)
@@ -712,7 +712,7 @@ def _solve_2d_tilt(
 def _ray_hull_fallback(
     weights: np.ndarray, xy: np.ndarray, target: np.ndarray, hull_geom: _HullGeometry
 ) -> np.ndarray:
-    """Exact nonnegative convex-combination fallback matching target on the hull."""
+    """用精确的非负凸组合在凸包上匹配目标投影点。"""
     vertices = hull_geom.vertices
     edges = hull_geom.edges
     edge_sq = hull_geom.edge_sq
@@ -749,7 +749,7 @@ def _match_pad_moment(
     target: np.ndarray,
     hull_geom: _HullGeometry,
 ) -> np.ndarray:
-    """Compute local nonnegative KL-tilted weights matching target (or its hull projection)."""
+    """计算局部非负 KL 倾斜权重，使质心匹配目标点（或其凸包投影）。"""
     if len(hull_geom.seg_starts) == 0:
         z_max = float(log_prior.max())
         if not np.isfinite(z_max):
@@ -797,8 +797,7 @@ def _match_pad_moment(
 
     w_sub, err_u = _solve_2d_tilt(log_prior[active_idx], u0, u1, tol_u)
     if not (np.isfinite(err_u) and err_u <= retry_tol_u and bool(np.all(np.isfinite(w_sub)))):
-        # Retry with a well-conditioned local Gaussian prior that cannot underflow,
-        # then a uniform maximum-entropy prior if the local solve still stops early.
+        # 若指数先验数值病态，依次回退到条件良好的局部高斯先验与最大熵均匀先验重试。
         for fallback_lp in (-20.0 * u_sq, np.zeros_like(u0)):
             cand_w, cand_err = _solve_2d_tilt(fallback_lp, u0, u1, tol_u)
             if np.isfinite(cand_err) and bool(np.all(np.isfinite(cand_w))):
@@ -818,10 +817,12 @@ def _match_pad_moment(
 
 
 class TactileForceReader:
-    """统一的 MuJoCo 指尖三轴触觉力读取器，兼容 ``contact_geom`` 与 ``pad_sites``。
+    """统一的 MuJoCo 指尖触觉力读取器，兼容 ``contact_geom``、``pad_sites`` 与 ``pad_wrench``。
 
-    ``read(data)`` 按侧返回形状为 ``(N, 3)`` 的浮点数组（列顺序 ``[Fx, Fy, Fz]``，单位 N，表达在各测点
-    ``site`` 局部坐标系下），测点顺序与 ``layout[side]["taxels"]`` 一致，无触觉的一侧返回 ``None``。
+    ``read(data)`` 按侧返回浮点数组（列顺序 ``[Fx, Fy, Fz]``，单位 N，表达在各测点 ``site`` 局部
+    坐标系下）：``contact_geom`` 与 ``pad_sites`` 返回 ``(N, 3)``（顺序与 ``layout[side]["taxels"]``
+    一致），``pad_wrench`` 返回 ``(1, 3)`` 有效感应区三维合力，无触觉的一侧返回 ``None``。
+    此外可通过 ``read_wrench(data, frame=...)`` 获取每侧 ``(6,)`` 六轴接触力旋量。
 
     对 ``pad_sites``，基于垫块碰撞体自身坐标帧仅统计作用于前感应面的接触（排除垫块侧面与背面接触），
     以高斯权重为先验，在前感应面切平面内通过局部非负指数倾斜（含病态先验安全回退）校正权重质心。
@@ -1174,8 +1175,7 @@ class TactileForceReader:
                 pos_local = (pos - origin) @ pad_rot
                 delta = site_pos - pos
                 sq_dist = np.einsum("ij,ij->i", delta, delta)
-                # Scaling the distance avoids squaring a tiny sigma. Overflow
-                # in the exponent gives zero weight; the closest site has weight 1.
+                # 先平移最小平方距离再归一化，避免极小 sigma 下指数下溢（最近测点权重保持为 1）。
                 distance = np.sqrt(sq_dist - sq_dist.min())
                 with np.errstate(over="ignore", under="ignore"):
                     log_prior = -0.5 * (distance / self._pad_sigma_m) ** 2
@@ -1184,8 +1184,7 @@ class TactileForceReader:
 
                 twist_z = twist @ normal
                 if twist_z != 0.0:
-                    # Rotate the centered moment arms by 90 degrees to get
-                    # zero net shear and a moment proportional to the variance.
+                    # 将去中心化的力臂矢量旋转 90°，构造零合力且力矩与加权方差成正比的切向力偶。
                     with np.errstate(over="ignore", under="ignore"):
                         gaussian = np.exp(log_prior)
                     gaussian /= gaussian.sum()

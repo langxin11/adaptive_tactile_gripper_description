@@ -166,8 +166,7 @@ def test_pad_reconstructs_contact_twist_without_changing_net_force(
     rotation = data.site_xmat[reader.site_ids("left")[0]].reshape(3, 3)
     world_forces = forces @ rotation.T
     np.testing.assert_allclose(world_forces.sum(axis=0), raw_force, atol=1e-12)
-    # A matching centroid gives the distributed contact force zero moment
-    # about the projected contact, even when rolling induces shear.
+    # 权重质心对齐投影接触点后，分布接触力绕该点的合力矩为零（即使滚动引入剪切力）。
     origin = np.array([*contact.pos[:2], positions[0, 2]])
     moment = np.cross(positions - origin, world_forces).sum(axis=0)
     np.testing.assert_allclose(moment, raw_twist, atol=1e-12)

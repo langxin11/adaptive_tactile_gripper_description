@@ -1,14 +1,14 @@
 # 下游接入与自定义传感器扩展指南
 
-本指南说明如何将 `adaptive_tactile_gripper_description` 接入 `multipanda_ros2`（真机 Panda + MoveIt 2）、`tactile_grasp`（MuJoCo 触觉控制仿真），以及如何扩展新的可替换指尖传感器模组。
+本指南说明如何将 `adaptive_tactile_gripper_description` 接入 ROS 2 Jazzy / MoveIt 2（以 Franka 机械臂为例）、MuJoCo 仿真平台，以及如何扩展新的可替换指尖传感器模组。
 
 ---
 
-## 1. 接入 `multipanda_ros2`（ROS 2 Jazzy + MoveIt 2 + 真机 Panda）
+## 1. 接入 ROS 2 Jazzy 与 MoveIt 2（以 Franka Panda 为例）
 
 ### 1.1 工作区构建
 
-将本仓库放入 `multipanda_ros2` 所在 ROS 2 工作区的 `src/`（或通过 `.repos` 拉取），随后构建：
+将本仓库放入 ROS 2 工作区的 `src/`（或通过 `.repos` 拉取），随后构建：
 
 ```bash
 source /opt/ros/jazzy/setup.bash
@@ -22,7 +22,7 @@ source install/setup.bash
 独立预览测试 Xacro 展开：
 
 ```bash
-xacro "$(ros2 pkg prefix adaptive_tactile_gripper_description)/share/adaptive_tactile_gripper_description/urdf/gripper_standalone.urdf.xacro" \
+xacro "$(ros2 pkg prefix --share adaptive_tactile_gripper_description)/urdf/gripper_standalone.urdf.xacro" \
   left_sensor:=pts_2_0 right_sensor:=pts_2_0 with_camera:=true safety_distance:=0.02
 ```
 
@@ -84,27 +84,27 @@ xacro "$(ros2 pkg prefix adaptive_tactile_gripper_description)/share/adaptive_ta
 
 ---
 
-## 2. 接入 `tactile_grasp`（MuJoCo 触觉抓取平台）
+## 2. 接入 MuJoCo 仿真与触觉控制平台
 
 ### 2.1 锁定版本依赖
 
-本描述包声明 `mujoco>=3.10.0,<5`，与当前下游锁定的 3.10.0 有交集。下游双 PTS 配置可以将 `model` 指向任一预生成整机 MJCF。载入 XML 时按原有流程删除 `base_freejoint` 后再挂载到载体或 FR3 法兰。
+本描述包声明 `mujoco>=3.10.0,<5`。需要双侧 PTS 2.0 固定配置时，可将仿真加载路径直接指向预生成整机 MJCF（`mjcf/gripper.xml` 或 `mjcf/gripper_no_camera.xml`）；挂载到机械臂或移动载体前，移除 `base_freejoint`（或直接使用下方 `build_gripper_spec(..., fixed_base=True)`）。
 
-在 `tactile_grasp/pyproject.toml` 中与 `papillarray-pts` 同样以固定 Git 引用引入（并经 `uv lock` 锁定哈希）：
+在下游项目的 `pyproject.toml` 中以固定 Git 标签引入（建议经 `uv lock` 锁定哈希）：
 
 ```toml
 dependencies = [
     # 其余已有依赖
-    # 推荐固定到 v0.3.1 标签（含 paxini_m2824、soft_dome、1.7 rad 行程及 TactileForceReader / TactileWrenchReader）：
+    # 推荐固定到已发布标签（v0.3.1 含 paxini_m2824、soft_dome、1.7 rad 行程及 TactileForceReader / TactileWrenchReader；若需使用 2.5 节的 examples/panda_assembly.py 预览脚本，请跟踪最新提交或下一版本标签）：
     "adaptive-tactile-gripper-description @ git+https://github.com/langxin11/adaptive_tactile_gripper_description.git@v0.3.1",
 ]
 ```
 
-### 2.2 `B1` 新版与旧版 `dm4310` 参数对照
+### 2.2 曲柄机构几何参数（与早期 30 mm 曲柄版本对照）
 
-切换到 `B1` 版夹爪时，同步将 `tactile_grasp/configs/control/force_tracking.yaml` 与 `configs/simulation/fr3_dm4310.yaml` 更新为 `config/specs.yaml` 中的 B1 机构几何：
+当前版本夹爪（采用 DM-J4310P-2EC 电机、25 mm 曲柄半径）的机构几何以 `config/specs.yaml` 为准。若从早期 30 mm 曲柄原型迁移仿真或力控配置，需同步更新以下几何参数：
 
-| 参数 | 旧版 (`dm4310`) | 新版 (`B1`) | 单位 |
+| 参数 | 早期原型（30 mm 曲柄） | 当前版本（25 mm 曲柄） | 单位 |
 | --- | --- | --- | --- |
 | `geometry_crank_radius_m` | `0.03` | `0.025` | `m` |
 | `geometry_link_length_m` | `0.04` | `0.04353553390593274` | `m` |
@@ -112,7 +112,7 @@ dependencies = [
 | `geometry_theta0_rad` | `0.7853981633974483` | `0.7853981633974483` | `rad` |
 | `tool_center_in_flange_m` | `[0.0, 0.0, 0.13955]` | `[0.0, 0.0, 0.14555]` | `m` |
 
-双指总闭合雅可比在全开时从旧版的 `0.0424264 m/rad` 变为 B1 的 `0.0353553 m/rad`。力矩到夹持力的换算应使用当前实际曲柄角对应的 `get_closure_jacobian(q_rad)`，同时更新 FR3 的 TCP 偏置（沿法兰 +Z 增加 6 mm）。
+双指总闭合雅可比在全开时由早期原型的 `0.0424264 m/rad` 变为当前版本的 `0.0353553 m/rad`。力矩到夹持力的换算应使用当前实际曲柄角对应的 `get_closure_jacobian(q_rad)`，同时同步更新机械臂法兰到 TCP 的偏置（较早期原型沿法兰 +Z 增加 6 mm）。
 
 ### 2.3 动态组合仿真场景
 
@@ -155,7 +155,7 @@ reader = TactileForceReader(
 )
 ```
 
-现有 `tactile_grasp` 的场景生成和触觉读取器要求双侧 3×3，直接接入时使用双 PTS，可通过 `reader.read_grid(data, side)` 直接获取 `(3, rows, cols)` 数组；支持异构模组（含 135 测点 `paxini_m2824`）或手写读取逻辑时，按以下规则接入：
+若下游控制/场景代码期望规则 3×3 网格输入，使用双侧 `pts_2_0` 时可直接调用 `reader.read_grid(data, side)` 获取 `(3, rows, cols)` 数组；接入异构模组（含 135 测点 `paxini_m2824` 或六轴 `soft_dome`）或自行实现读取逻辑时，按以下规则接入：
 - **`add_tactile_contact_pairs` / `TactileForceReader` / `TactileWrenchReader`（推荐）** 根据 `layout[side]["mode"]` 处理配对与读取。为 `contact_geom`（`pts_2_0`）逐球注册 `<pair>` 并读取各球的三维力。为 `pad_sites`（`paxini_m2824`）仅对整块平垫和目标几何体注册一条 `<pair>`，并把接触力分配到 135 个测点。为 `pad_wrench`（`soft_dome`）对半径 12 mm 球面碰撞体注册一条默认 `condim=4`（含抗扭摩擦）的 `<pair>`，读取器自动过滤隐藏在指体内的侧/后半球非球冠接触，可通过 `TactileWrenchReader(..., frame="pad_center" | "ft_sensor")`（或 `TactileForceReader.read_wrench`）直接获取每侧 `(6,)` 局部六轴接触力旋量 `[Fx, Fy, Fz, Tx, Ty, Tz]`（受压时 `Fz > 0`，`Tz` 为绕内法向的抗扭扭矩；仅含接触载荷，不含真实 F/T 传感器的自重与惯性项）。若 Limit Surface 控制器需要椭圆耦合摩擦锥，请在宿主场景显式设置 `scene.option.cone = mujoco.mjtCone.mjCONE_ELLIPTIC`（MuJoCo 默认为金字塔摩擦锥）。`TactileForceReader.read(data)` 对阵列侧按 `layout[side]["taxels"]` 顺序返回 `[Fx, Fy, Fz]`，对 `pad_wrench` 侧返回 `(1, 3)` 合力，无触觉侧返回 `None`。`read_grid(data, side)` 按测点声明的 `row` 和 `col` 排列。`target_geoms` 接受单个几何体名称、ID 或两者的序列。
 - **手动查询 `layout`**：`contact_geom` 为每个 `taxel["geom_name"]` 注册 `<pair>`；`pad_sites` 整块平垫共用顶层 `layout[side]["pad_geom_name"]`，**仅可对该碰撞体注册一次 `<pair>`**（MuJoCo 不会对重复 `<pair>` 去重，按测点循环注册会成倍放大接触数量）。用挂载后的 `gripper/tcp` 站点放置场景对象，避免依赖两侧中心 taxel。自定义环境碰撞掩码时，壳体使用类型位 `4`，指间接触面使用类型位 `8`，二者均与默认环境类型位 `1` 交互。
 
@@ -163,7 +163,7 @@ reader = TactileForceReader(
 
 使用 `condim=4` 或 `6` 时，接触法向扭矩在垫面法向上的分量由高斯加权的零合力切向力偶重构。加权力臂方差不超过 1e-16 m² 时省略该力偶。`condim=6` 的两个滚动力矩分量省略。对测点法向一致的平垫，纯压缩时各测点的 `Fz` 均非负。
 
-真机的 `*_sensor_link` 与安装系同向，`taxel_*` 受力站点相对安装系绕局部 X 轴旋转 **Rx(π)**，各原点在相应球心。桥接 `hub_*/sensor_*` 的六轴 wrench 时，先核对 `frame_id` 和参考原点。变换力及力矩时使用同一旋转，移动力矩参考点时添加相应的力臂叉乘项，并将协议的 N·mm 转为 N·m。仿真读取器支持通过 `TactileForceReader` 输出逐触点三轴力，以及通过 `TactileWrenchReader` / `TactileForceReader.read_wrench` 输出每侧六轴接触力旋量（仅含接触载荷，不含传感器自重与惯性项）。
+对 `pts_2_0` 真机，`*_sensor_link` 与安装系同向，`taxel_*` 受力站点相对安装系绕局部 X 轴旋转 **Rx(π)**，各原点在相应球心。桥接 Contactile PTS 2.0 驱动的 `hub_*/sensor_*` 六轴 wrench 时，先核对 `frame_id` 和参考原点。变换力及力矩时使用同一旋转，移动力矩参考点时添加相应的力臂叉乘项，并将协议的 N·mm 转为 N·m。仿真侧可通过 `TactileForceReader` 输出逐触点三轴力，以及通过 `TactileWrenchReader` / `TactileForceReader.read_wrench` 输出每侧六轴接触力旋量（仅含接触载荷，不含传感器自重与惯性项）。
 
 
 ### 2.4 外观与场景挂载
@@ -189,10 +189,13 @@ uv run --extra panda python examples/panda_assembly.py --check --grasp-test
 uv run --extra panda python examples/panda_assembly.py \
   --left-sensor paxini_m2824 --right-sensor soft_dome \
   --flange-yaw-deg -45 --actuator-mode torque --check --grasp-test
-# 离屏渲染整机与 D435i 视角 / 启动交互窗口
+# 离屏渲染整机与 D435i 视角 / 导出双栏装配坐标系示意图（省略后缀可同时导出 PNG 与矢量 PDF）/ 启动交互窗口
 uv run --extra panda python examples/panda_assembly.py --render /tmp/panda_preview.png
+uv run --extra panda python examples/panda_assembly.py --render-diagram docs/images/panda_mounting_yaw45.png
 uv run --extra panda python examples/panda_assembly.py --viewer
 ```
+
+![Franka Panda + 夹爪默认 +45° 装配与基座坐标系](images/panda_mounting_yaw45.png)
 
 装配时需注意以下 5 点（[examples/panda_assembly.py](../examples/panda_assembly.py) 已内置处理）：
 1. 加载 `panda_mj_description.PACKAGE_PATH` 下的无手爪模型 `panda_nohand.xml`，而非默认带原厂手爪的 `panda.xml`。
@@ -203,7 +206,7 @@ uv run --extra panda python examples/panda_assembly.py --viewer
 
 ---
 
-## 3. 新增自定义指尖传感器模组（如 `eflesh` 或新款触觉垫）
+## 3. 新增自定义指尖传感器模组（如 eFlesh 或新款触觉垫）
 
 所有传感器模组均装配在左右手指统一的 `sensor_mount` 局部坐标系下：
 
@@ -226,5 +229,8 @@ uv run --extra panda python examples/panda_assembly.py --viewer
 2. **添加 ROS 2 Xacro 模组** `urdf/sensors/my_sensor.xacro`：
    - 定义宏 `my_sensor_sensor(prefix, parent, safety_distance:=0.0)`；
    - 创建 `${prefix}_sensor_link`（含视觉、随 `safety_distance` 外扩的 MoveIt 碰撞盒）及末端 `${prefix}_fingertip`；
-   - 在 `urdf/gripper.xacro` 中引入并在 `left_sensor` / `right_sensor` 分支增加对应 `<xacro:if>`（同步更新 `srdf/gripper.srdf.xacro` 如需附加连杆免碰撞）。
-3. **添加规格文件** `config/sensors/my_sensor.yaml`：记录质量 `mass_kg`、指尖偏置厚度 `thickness_to_tip_m` 与阵列描述；若两侧自定模组接触面正对重叠并希望自动挂载防越心限位肌腱 `opposing_tip_stop`，可显式声明 `opposing_tip_stop: true`。完成后在测试中补充相应编译、展开放置以及可选触觉布局的回归检查。
+   - 在 `urdf/gripper.xacro` 中引入并在 `left_sensor` / `right_sensor` 分支增加对应 `<xacro:if>`，同时在 `srdf/gripper.srdf.xacro` 的内置传感器列表中补充新模组名（如 `left_sensor` / `right_sensor` 条件分支及相应的免碰撞声明）。
+3. **添加规格文件与外观映射**：
+   - 新增 `config/sensors/my_sensor.yaml`：记录质量 `mass_kg`、指尖偏置厚度 `thickness_to_tip_m` 与阵列描述；若两侧自定模组接触面正对重叠并希望自动挂载防越心限位肌腱 `opposing_tip_stop`，可显式声明 `opposing_tip_stop: true`。
+   - 若模组包含新的视觉网格（或命名几何），在 `config/appearance.yaml` 中登记其材质类别及 CAD 配色映射。
+   - 完成后在测试中补充相应编译、展开放置以及可选触觉布局的回归检查。

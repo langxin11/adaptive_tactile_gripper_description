@@ -38,7 +38,7 @@ def panel_font(size):
 
 
 def use_style():
-    """按中文论文规范排版，采用任务指定的中文无衬线字体。"""
+    """按中文论文规范排版，优先选用 Noto Sans CJK 等中文无衬线字体。"""
     if maniplot:
         maniplot.use_style("cn_thesis")
     mpl.rcParams.update(

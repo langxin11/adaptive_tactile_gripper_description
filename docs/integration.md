@@ -88,17 +88,31 @@ xacro "$(ros2 pkg prefix --share adaptive_tactile_gripper_description)/urdf/grip
 
 ### 2.1 锁定版本依赖
 
-本描述包声明 `mujoco>=3.10.0,<5`。需要双侧 PTS 2.0 固定配置时，可将仿真加载路径直接指向预生成整机 MJCF（`mjcf/gripper.xml` 或 `mjcf/gripper_no_camera.xml`）；挂载到机械臂或移动载体前，移除 `base_freejoint`（或直接使用下方 `build_gripper_spec(..., fixed_base=True)`）。
+当前源码要求 `mujoco>=4.1.0,<5`。在仓库根目录运行 `uv sync --locked` 可复现 MuJoCo 4.1.0 环境。`config/specs.yaml` 中的 `generator_mujoco_version` 记录随包资产生成时使用的版本。
 
-在下游项目的 `pyproject.toml` 中以固定 Git 标签引入（建议经 `uv lock` 锁定哈希）：
+在下游项目的 `pyproject.toml` 中使用已发布的 `v0.3.1` 标签时，需显式指定 MuJoCo 新下限。该标签尚未包含第 2.5 节的 Panda 示例。
 
 ```toml
 dependencies = [
-    # 其余已有依赖
-    # 推荐固定到已发布标签（v0.3.1 含 paxini_m2824、soft_dome、1.7 rad 行程及 TactileForceReader / TactileWrenchReader；若需使用 2.5 节的 examples/panda_assembly.py 预览脚本，请跟踪最新提交或下一版本标签）：
+    "mujoco>=4.1.0,<5",
     "adaptive-tactile-gripper-description @ git+https://github.com/langxin11/adaptive_tactile_gripper_description.git@v0.3.1",
 ]
 ```
+
+#### 双侧 PTS 2.0 的碰撞模型
+
+双侧 PTS 可直接加载 [带相机](../mjcf/gripper.xml) 或 [无相机](../mjcf/gripper_no_camera.xml) 的整机 MJCF。挂载到机械臂或移动载体前，移除 `base_freejoint`，也可使用 `build_gripper_spec(fixed_base=True)`。
+
+| 部位 | MuJoCo 常规碰撞几何 |
+| --- | --- |
+| 基座、横梁、转接片 | 1 个圆柱和 2 个盒体，横梁为 158 × 76 × 28 mm |
+| 滑块、指体、安装座、加强件 | 每侧 4 个盒体 |
+| PTS 外壳和触点 | 每侧 1 个盒体和 3 × 3 个半径 2.8 mm 的球，触点间距 7 mm |
+| D435i 和支架 | 2 个盒体，拆下相机时省略 |
+
+带相机时共 33 个常规碰撞体，不使用 MoveIt 的 `safety_distance` 外扩。双侧空载时，单指从全开位置移动 33.15 mm，两侧中心触点名义相切。
+
+视觉网格的 `contype` 和 `conaffinity` 均为 0。另有两条显式 `<pair>`，分别指定一侧曲柄隔套网格与对侧滑块盒体接触，限位余量为 1.7 mm。这些配对与指尖触觉接触相互独立。
 
 ### 2.2 曲柄机构几何参数（与早期 30 mm 曲柄版本对照）
 

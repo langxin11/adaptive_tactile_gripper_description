@@ -12,6 +12,7 @@ import pytest
 from adaptive_tactile_gripper_description import (
     build_gripper_spec,
     get_data_root,
+    get_joint_positions,
     get_mjcf_path,
     get_sensor_spec,
     get_specs,
@@ -19,6 +20,7 @@ from adaptive_tactile_gripper_description import (
     list_accessories,
     list_sensors,
 )
+from adaptive_tactile_gripper_description.kinematics import drive_angle_for_closure
 
 
 def _crank_slider_aperture(q: float, specs: dict) -> float:
@@ -93,6 +95,43 @@ def test_mass_budget_matches_686g_and_no_double_counting():
     mass_chassis = float(np.sum(m_chassis.body_mass[1:]))
     # 拆掉两只 15 g PTS 2.0 后精确减少 30 g（656 g），证明无重复计重
     assert math.isclose(mass_no_cam - mass_chassis, 0.030, abs_tol=1e-4)
+
+
+@pytest.mark.parametrize("prebuilt", [True, False], ids=["mjcf", "assembled"])
+def test_pts_first_contact_and_spacer_stops(prebuilt):
+    """检查双 PTS 夹爪的中心触点接触界限和独立的曲柄隔套限位。"""
+    if prebuilt:
+        model = mujoco.MjModel.from_xml_path(str(get_mjcf_path("gripper")))
+    else:
+        model = build_gripper_spec(fixed_base=True).compile()
+
+    pairs = {
+        frozenset((model.geom(a).name, model.geom(b).name))
+        for a, b in zip(model.pair_geom1, model.pair_geom2, strict=True)
+    }
+    assert pairs == {
+        frozenset(("left_crank_spacer", "right_mgn9_block_back_collision")),
+        frozenset(("right_crank_spacer", "left_mgn9_block_back_collision")),
+    }
+    np.testing.assert_allclose(model.pair_margin, 0.0017)
+
+    data = mujoco.MjData(model)
+    # 在名义相切点两侧各取 0.01 mm，避免依赖恰好零间隙时的浮点判定。
+    for offset in (-1e-5, 1e-5):
+        drive = drive_angle_for_closure(0.03315 + offset)
+        for name, pos in get_joint_positions(drive).items():
+            data.joint(name).qpos[0] = pos
+        mujoco.mj_forward(model, data)
+        if offset < 0:
+            assert data.ncon == 0
+        else:
+            assert data.ncon == 1
+            contact = data.contact[0]
+            assert {model.geom(i).name for i in contact.geom} == {
+                "left_taxel_geom_11",
+                "right_taxel_geom_11",
+            }
+            assert contact.dist == pytest.approx(-2 * offset, abs=1e-8)
 
 
 def test_prebuilt_and_modular_mjcf_compile():

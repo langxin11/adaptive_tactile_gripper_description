@@ -2,7 +2,7 @@
 
 ![双侧 PTS 2.0 与侧挂 RealSense D435i 的夹爪三分之四视图](docs/images/hero.png)
 
-![Python 3.12](https://img.shields.io/badge/Python-3.12-3776ab) ![MuJoCo ≥3.10](https://img.shields.io/badge/MuJoCo-%E2%89%A53.10-34654d) ![ROS 2 Jazzy](https://img.shields.io/badge/ROS_2-Jazzy-22314e) ![MIT](https://img.shields.io/badge/License-MIT-blue) [![CI](https://github.com/langxin11/adaptive_tactile_gripper_description/actions/workflows/ci.yml/badge.svg)](https://github.com/langxin11/adaptive_tactile_gripper_description/actions)
+![Python 3.12](https://img.shields.io/badge/Python-3.12-3776ab) ![MuJoCo ≥4.1,<5](https://img.shields.io/badge/MuJoCo-%E2%89%A54.1%2C%3C5-34654d) ![ROS 2 Jazzy](https://img.shields.io/badge/ROS_2-Jazzy-22314e) ![MIT](https://img.shields.io/badge/License-MIT-blue) [![CI](https://github.com/langxin11/adaptive_tactile_gripper_description/actions/workflows/ci.yml/badge.svg)](https://github.com/langxin11/adaptive_tactile_gripper_description/actions)
 
 DM4310（DM-J4310P-2EC）曲柄滑块自适应触觉夹爪描述包，从同一份 Onshape CAD 装配生成 MuJoCo 与 ROS 2 模型。
 
@@ -19,7 +19,7 @@ DM4310（DM-J4310P-2EC）曲柄滑块自适应触觉夹爪描述包，从同一�
 **Python**
 
 ```bash
-uv sync
+uv sync --locked
 uv run python -c 'from adaptive_tactile_gripper_description import build_gripper_spec; print(build_gripper_spec(right_sensor="flat_pad", appearance="cad").compile().nbody)'
 ```
 

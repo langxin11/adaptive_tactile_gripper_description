@@ -5,7 +5,7 @@
 ### 变更
 
 - 将 [examples/panda_assembly.py](examples/panda_assembly.py) 彻底收敛为对齐 `libfranka` 的纯力矩控制 + 方案 B 内置重力补偿（`gravcomp = 1.0`）：移除位置伺服模式与 `--actuator-mode` 参数，无条件将 Panda 7 轴执行器转为显式 `±87 / ±12 N·m` 限幅纯力矩接口并保留 `armature > 0`，固化 1 kHz 步长（`0.001 s`）、`implicitfast` 积分器与全局椭圆摩擦锥（`cone = elliptic`）；对 Panda 与夹爪非 `world` 刚体统一启用 `gravcomp = 1.0`（被抓物体保持 `0.0`），并将示例臂部控制指令改为纯零（严禁再叠加 `qfrc_bias`）。
-- 规范化 `build_panda_gripper_spec` 中的 Panda 与夹爪网格路径为绝对路径，修复 `--export-xml` 导出合并 MJCF 后从独立路径通过 `mujoco.MjModel.from_xml_path` 重载失败的问题，并在自测与单元测试中补齐力矩钳位、重力补偿保姿与独立重载校验。
+- 规范化 `build_panda_gripper_spec` 中的 Panda 与夹爪网格路径为绝对路径，修复 `--export-xml` 导出合并 MJCF 后从独立路径通过 `mujoco.MjModel.from_xml_path` 重载失败的问题，并在自测与单元测试中补齐力矩钳位、重力补偿保姿与独立重载校验；同步注明 `MjSpec.to_xml()` 导出的示例 MJCF 浮点数约保留 6 位有效数字（相对误差约 `1e-6`，物理上可忽略），需要完整 float64 精度时请直接使用 `build_gripper_spec()` 或随包 `mjcf/*.xml`。
 - 将 Panda 示例 `home` 关键帧改为桌面抓取工作位 `joint7 = +45°`（不再沿用 `panda_nohand.xml` 面向原厂手爪的 `-45°`），与默认 `+45°` 法兰偏航及 `tactile_grasp` 桌面场景对齐，使双指沿世界 `±Y` 开合、D435i 朝 `+X`。
 
 ## 0.4.0 - 2026-12-26

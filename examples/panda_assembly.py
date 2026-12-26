@@ -1263,7 +1263,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--export-xml",
         type=Path,
         default=None,
-        help="导出装配后的纯力矩合并 MJCF（含绝对网格路径，可直接重载）",
+        help=(
+            "导出装配后的纯力矩合并 MJCF（含绝对网格路径，可直接重载；"
+            "MjSpec.to_xml() 导出的示例 MJCF 浮点数约保留 6 位有效数字，相对误差约 1e-6，物理上可忽略；"
+            "需要完整 float64 精度时请直接使用 build_gripper_spec() 或随包 mjcf/*.xml）"
+        ),
     )
     return parser
 

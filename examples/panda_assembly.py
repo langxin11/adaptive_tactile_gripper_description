@@ -50,7 +50,9 @@ _mj: Any = mujoco
 
 PANDA_FLANGE_POS_M = (0.0, 0.0, 0.107)
 DEFAULT_FLANGE_YAW_DEG = 45.0
-DEFAULT_PANDA_HOME_QPOS = (0.0, 0.0, 0.0, -1.57079, 0.0, 1.57079, -0.7853)
+# 桌面抓取工作位：joint7 = +45°，与默认 +45° 法兰偏航配合使双指沿世界 ±Y 开合、D435i 朝 +X。
+# panda_nohand.xml 自带的 home（q7 = -45°）面向原厂手爪，装配后不再沿用。
+DEFAULT_PANDA_HOME_QPOS = (0.0, 0.0, 0.0, -1.57079, 0.0, 1.57079, 0.7853981633974483)
 PANDA_ARM_TORQUE_LIMITS_NM = (87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0)
 PANDA_TORQUE_TIMESTEP_S = 0.001
 GRIPPER_PREFIX = "gripper/"
@@ -235,18 +237,13 @@ def build_panda_gripper_spec(
     spec = _mj.MjSpec.from_file(str(panda_path))
     _absolutize_mesh_files(spec, panda_path.parent)
 
-    key_names = [key.name for key in spec.keys]
-    if "home" in key_names:
-        home_arm_qpos = [float(x) for x in spec.key("home").qpos]
-    else:
-        home_arm_qpos = list(DEFAULT_PANDA_HOME_QPOS)
+    # 删除 panda_nohand.xml 的原厂手爪 home（q7 = -45°），装配后以桌面工作位重建。
     for key in list(spec.keys):
         spec.delete(key)
 
     arm_nq = _count_spec_nq(spec)
     arm_nu = len(spec.actuators)
-    if len(home_arm_qpos) != arm_nq:
-        home_arm_qpos = list(DEFAULT_PANDA_HOME_QPOS[:arm_nq])
+    home_arm_qpos = list(DEFAULT_PANDA_HOME_QPOS)
 
     arm_joints = list(spec.joints)
     if len(arm_joints) != len(PANDA_ARM_TORQUE_LIMITS_NM):
@@ -254,6 +251,8 @@ def build_panda_gripper_spec(
             f"Panda 臂部必须恰好包含 {len(PANDA_ARM_TORQUE_LIMITS_NM)} 个关节，"
             f"当前为 {len(arm_joints)}"
         )
+    if arm_nq != len(home_arm_qpos):
+        raise ValueError(f"Panda 臂部 nq 应为 {len(home_arm_qpos)}，当前为 {arm_nq}")
     for jnt in arm_joints:
         if float(jnt.armature) <= 0.0:
             raise ValueError(

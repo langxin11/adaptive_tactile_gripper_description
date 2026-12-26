@@ -166,6 +166,22 @@ def _assert_torque_and_gravcomp(
     assert float(np.max(np.abs(data.qpos[:7] - home_qpos))) < 1e-4
 
 
+def _assert_home_desktop_pose(model: mujoco.MjModel, *, with_camera: bool) -> None:
+    """校验 home 关键帧为桌面抓取工作位（q7 = +45°）且双指沿世界 +Y 开合、相机朝 +X。"""
+    home = model.key("home")
+    assert home.qpos[6] == pytest.approx(np.pi / 4, abs=1e-6)
+    assert np.allclose(home.qpos[7:], 0.0)
+    assert np.allclose(home.ctrl, 0.0)
+    data = mujoco.MjData(model)
+    mujoco.mj_resetDataKeyframe(model, data, home.id)
+    mujoco.mj_forward(model, data)
+    axis = data.site("gripper/left_fingertip").xpos - data.site("gripper/right_fingertip").xpos
+    np.testing.assert_allclose(axis / np.linalg.norm(axis), [0.0, 1.0, 0.0], atol=1e-3)
+    if with_camera:
+        cam = data.site("gripper/cam_d435i_color_optical_frame").xpos
+        assert cam[0] - data.site("gripper/tcp").xpos[0] > 0.0
+
+
 def test_position_servo_mode_removed():
     example = _load_panda_example()
     assert "actuator_mode" not in inspect.signature(example.build_panda_gripper_spec).parameters
@@ -208,6 +224,7 @@ def test_synthetic_panda_torque_default_and_grasp(tmp_path):
     )
     model = spec.compile()
     _assert_torque_and_gravcomp(model)
+    _assert_home_desktop_pose(model, with_camera=True)
 
     data = mujoco.MjData(model)
     home_id = model.key("home").id
@@ -240,6 +257,7 @@ def test_synthetic_panda_torque_default_and_grasp(tmp_path):
     assert example.main(["--panda-xml", str(panda_xml), "--export-xml", str(export_xml)]) == 0
     reloaded = mujoco.MjModel.from_xml_path(str(export_xml))
     _assert_torque_and_gravcomp(reloaded)
+    _assert_home_desktop_pose(reloaded, with_camera=True)
 
     summary = example.run_self_test(
         left_sensor="pts_2_0",
@@ -267,6 +285,7 @@ def test_synthetic_panda_heterogeneous_sensors_and_yaw(tmp_path):
     )
     model = spec.compile()
     _assert_torque_and_gravcomp(model)
+    assert model.key("home").qpos[6] == pytest.approx(np.pi / 4, abs=1e-6)
 
     data = mujoco.MjData(model)
     mujoco.mj_resetDataKeyframe(model, data, model.key("home").id)
@@ -337,3 +356,4 @@ def test_real_robot_descriptions_panda(tmp_path):
     assert example.main(["--export-xml", str(export_xml)]) == 0
     reloaded = mujoco.MjModel.from_xml_path(str(export_xml))
     _assert_torque_and_gravcomp(reloaded)
+    _assert_home_desktop_pose(reloaded, with_camera=True)

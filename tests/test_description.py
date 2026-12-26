@@ -37,6 +37,66 @@ def test_build_gripper_spec_return_annotation():
     assert get_type_hints(build_gripper_spec)["return"] is mujoco.MjSpec
 
 
+def test_build_gripper_spec_drive_dynamics_overrides():
+    """验证 build_gripper_spec 默认采用 M1 驱动机械参数，支持按需覆盖并拒绝非法输入。"""
+    act = get_specs()["actuator"]
+    default_model = build_gripper_spec(
+        left_sensor=None, right_sensor=None, with_camera=False, fixed_base=True
+    ).compile()
+    drive_dof = int(default_model.jnt_dofadr[default_model.joint("gripper_drive").id])
+    assert float(default_model.dof_armature[drive_dof]) == pytest.approx(
+        act["armature_kg_m2"], abs=1e-12
+    )
+    assert float(default_model.dof_damping[drive_dof]) == pytest.approx(
+        act["damping_nms_rad"], abs=1e-12
+    )
+    assert float(default_model.dof_frictionloss[drive_dof]) == pytest.approx(
+        act["frictionloss_nm"], abs=1e-12
+    )
+    assert float(default_model.qpos0[default_model.jnt_qposadr[0]]) == pytest.approx(0.0, abs=1e-12)
+    assert float(default_model.actuator("gripper_drive").gear[0]) == pytest.approx(1.0, abs=1e-12)
+    np.testing.assert_allclose(default_model.actuator("gripper_drive").ctrlrange, [-4.0, 4.0])
+    np.testing.assert_allclose(default_model.actuator("gripper_drive").forcerange, [-4.0, 4.0])
+
+    custom_model = build_gripper_spec(
+        left_sensor=None,
+        right_sensor=None,
+        with_camera=False,
+        fixed_base=True,
+        drive_armature_kg_m2=0.0055,
+        drive_damping_nms_rad=0.031,
+        drive_frictionloss_nm=0.0,
+    ).compile()
+    c_drive_dof = int(custom_model.jnt_dofadr[custom_model.joint("gripper_drive").id])
+    assert float(custom_model.dof_armature[c_drive_dof]) == pytest.approx(0.0055, abs=1e-12)
+    assert float(custom_model.dof_damping[c_drive_dof]) == pytest.approx(0.031, abs=1e-12)
+    assert float(custom_model.dof_frictionloss[c_drive_dof]) == pytest.approx(0.0, abs=1e-12)
+    # 覆盖驱动参数不应污染滑块、销轴或回差关节，也不改变电机保护限幅。
+    for slide_name in ("left_finger_slide", "right_finger_slide"):
+        s_dof = int(custom_model.jnt_dofadr[custom_model.joint(slide_name).id])
+        assert float(custom_model.dof_frictionloss[s_dof]) == pytest.approx(0.1, abs=1e-12)
+        assert float(custom_model.dof_damping[s_dof]) == pytest.approx(0.01, abs=1e-12)
+    for pin_name in ("left_link_crank_pin", "right_link_crank_pin"):
+        p_dof = int(custom_model.jnt_dofadr[custom_model.joint(pin_name).id])
+        assert float(custom_model.dof_damping[p_dof]) == pytest.approx(0.01, abs=1e-12)
+    np.testing.assert_allclose(custom_model.joint("gripper_backlash").range, [-0.0025, 0.0025])
+    np.testing.assert_allclose(custom_model.actuator("gripper_drive").ctrlrange, [-4.0, 4.0])
+
+    for param in (
+        "drive_armature_kg_m2",
+        "drive_damping_nms_rad",
+        "drive_frictionloss_nm",
+        "slide_frictionloss_n",
+    ):
+        for bad_value in (-0.01, float("nan"), float("inf"), True, "bad"):
+            with pytest.raises(ValueError, match=param):
+                build_gripper_spec(**{param: bad_value})  # type: ignore[arg-type]
+
+    for bad_backlash in (float("nan"), float("inf"), True, "bad"):
+        with pytest.raises(ValueError, match="backlash_rad"):
+            build_gripper_spec(backlash_rad=bad_backlash)  # type: ignore[arg-type]
+
+
 def test_package_discovery_and_specs():
     """验证资产列表、单一真值规格、电机/相机参数和传感器规格均可正常读取。"""
     assert "pts_2_0" in list_sensors()
@@ -49,6 +109,29 @@ def test_package_discovery_and_specs():
     assert math.isclose(specs["kinematics"]["crank_radius_m"], 0.025, abs_tol=1e-9)
     assert specs["geometry"]["tool_center_in_flange_m"] == [0.0, 0.0, 0.14555]
     assert specs["actuator"]["model"] == "DM-J4310P-2EC"
+    actuator = specs["actuator"]
+    assert math.isclose(actuator["armature_kg_m2"], 0.00416527459937307, abs_tol=1e-12)
+    assert math.isclose(actuator["damping_nms_rad"], 0.021118973341581693, abs_tol=1e-12)
+    assert math.isclose(actuator["frictionloss_nm"], 0.07799569947820048, abs_tol=1e-12)
+    assert math.isclose(actuator["backlash_rad"], 0.005, abs_tol=1e-12)
+    assert math.isclose(actuator["torque_ratio"], 0.929484666800832, abs_tol=1e-12)
+    assert math.isclose(actuator["command_delay_s"], 0.0017652319295170975, abs_tol=1e-12)
+    assert "q_offset" not in actuator
+    ident = actuator["identification"]
+    assert ident["method"] == "motorfit"
+    assert ident["model_family"] == "m1"
+    assert ident["actuator_id"] == "dm_4310p"
+    assert ident["sample_rate_hz"] == 500
+    assert (
+        ident["model_sha256"] == "33779d35a02805bc60c6302a93badbf9f8841aa1461f77ef4d4ecd30135ce5a7"
+    )
+    assert ident["mjcf_applied_parameters"] == [
+        "armature_kg_m2",
+        "damping_nms_rad",
+        "frictionloss_nm",
+    ]
+    assert ident["controller_side_parameters"] == ["torque_ratio", "command_delay_s"]
+    assert ident["excluded_bench_parameters"] == ["q_offset"]
     assert math.isclose(specs["camera"]["bare_camera_mass_kg"], 0.072, abs_tol=1e-6)
     assert math.isclose(
         specs["materials_and_mass_budget"]["breakdown_kg"]["total_without_camera"],

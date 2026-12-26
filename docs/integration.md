@@ -88,14 +88,14 @@ xacro "$(ros2 pkg prefix --share adaptive_tactile_gripper_description)/urdf/grip
 
 ### 2.1 锁定版本依赖
 
-当前源码要求 `mujoco>=4.1.0,<5`。在仓库根目录运行 `uv sync --locked` 可复现 MuJoCo 4.1.0 环境。`config/specs.yaml` 中的 `generator_mujoco_version` 记录随包资产生成时使用的版本。
+当前版本（`v0.4.0`）要求 `mujoco>=4.1.0,<5`。在仓库根目录运行 `uv sync --locked` 可复现 MuJoCo 4.1.0 环境。`config/specs.yaml` 中的 `generator_mujoco_version` 记录随包资产生成时使用的版本。
 
-在下游项目的 `pyproject.toml` 中使用已发布的 `v0.3.1` 标签时，需显式指定 MuJoCo 新下限。该标签尚未包含第 2.5 节的 Panda 示例。
+在下游项目的 `pyproject.toml` 中推荐固定到已发布标签（含 MotorFit 500 Hz M1 电机模型、MuJoCo 4.1 适配与第 2.5 节 Panda 示例，建议经 `uv lock` 锁定提交哈希）：
 
 ```toml
 dependencies = [
     "mujoco>=4.1.0,<5",
-    "adaptive-tactile-gripper-description @ git+https://github.com/langxin11/adaptive_tactile_gripper_description.git@v0.3.1",
+    "adaptive-tactile-gripper-description @ git+https://github.com/langxin11/adaptive_tactile_gripper_description.git@v0.4.0",
 ]
 ```
 
@@ -128,6 +128,23 @@ dependencies = [
 
 双指总闭合雅可比在全开时由早期原型的 `0.0424264 m/rad` 变为当前版本的 `0.0353553 m/rad`。力矩到夹持力的换算应使用当前实际曲柄角对应的 `get_closure_jacobian(q_rad)`，同时同步更新机械臂法兰到 TCP 的偏置（较早期原型沿法兰 +Z 增加 6 mm）。
 
+#### DM-J4310P-2EC 辨识电机模型（机械/控制解耦）
+
+`gripper_drive` 关节与 `config/specs.yaml` 的 `actuator` 段采用 MotorFit 在 500 Hz MIT + 零力矩自由摆台架下辨识冻结的 **DM-J4310P-2EC M1 物理模型**（SHA-256 `33779d35a02805bc60c6302a93badbf9f8841aa1461f77ef4d4ecd30135ce5a7`），严格按“机械侧 / 控制器侧”解耦落地：
+
+| 参数 | 归属 | 冻结值 | 说明 |
+| --- | --- | --- | --- |
+| `armature_kg_m2` | MJCF `gripper_drive` | `0.00416527459937307` kg·m² | 折算转子等效惯量 |
+| `damping_nms_rad` | MJCF `gripper_drive` | `0.021118973341581693` N·m·s/rad | 驱动轴黏性阻尼 |
+| `frictionloss_nm` | MJCF `gripper_drive` | `0.07799569947820048` N·m | 驱动轴库仑干摩擦上限 |
+| `torque_ratio` | 下游仿真控制器侧（`specs.yaml`） | `0.929484666800832` | 有效输出力矩比例（在 MIT 力矩限幅后乘以该比例再写入 `data.ctrl`） |
+| `command_delay_s` | 下游仿真控制器侧（`specs.yaml`） | `0.0017652319295170975` s | 500 Hz 链路总延迟（仅延迟位置指令 $q_d$） |
+
+> **重要边界**：
+> - MJCF `<motor name="gripper_drive" ... gear="1" ctrlrange="-4 4" forcerange="-4 4"/>` **保持 `gear="1"` 与 `±4 N·m` 保护限幅**，不将 `torque_ratio` 混入 `<motor gear>`，避免力矩限幅语义混淆或与控制器侧双重相乘。
+> - 夹爪自身机构与保护约束完整保留：`gripper_backlash`（`0.005 rad`）、连杆销轴阻尼（`0.01 N·m·s/rad`）、MGN9 滑块摩擦/阻尼（`0.1 N` / `0.01 N·s/m`）、`opposing_tip_stop` 与 `chassis_*_spacer_stop`。
+> - 单摆辨识台架重力零位残差 `q_offset`（`0.02140 rad`）属于台架夹具偏置，**不迁移**至夹爪零位或 MJCF `ref`。
+
 ### 2.3 动态组合仿真场景
 
 ```python
@@ -144,9 +161,9 @@ gripper_spec = build_gripper_spec(
     right_sensor="paxini_m2824",
     with_camera=False,
     fixed_base=True,
-    backlash_rad=0.005,
-    slide_frictionloss_n=0.1,
-    drive_frictionloss_nm=0.04,
+    # 省略驱动/滑块/回差覆盖参数时，默认采用 MJCF 内置的 M1 辨识机械参数与机构约束；
+    # 也可按需传入 drive_armature_kg_m2、drive_damping_nms_rad、drive_frictionloss_nm、
+    # slide_frictionloss_n 或 backlash_rad 进行覆盖。
 )
 limits = get_stroke_limits("pts_2_0", "paxini_m2824")
 layout = get_tactile_layout("pts_2_0", "paxini_m2824", prefix="gripper/")

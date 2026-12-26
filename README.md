@@ -53,6 +53,7 @@ uv run atg-description render
 | 首次接触 | 1.450404 rad，单指 33.15 mm |
 | 彩色光心 | (−20.00, −69.57, 23.80) mm |
 | 深度光心 | (−5.00, −69.57, 23.80) mm |
+| 驱动辨识（M1） | `armature=0.004165 kg·m²`，`damping=0.02112 N·m·s/rad`，`frictionloss=0.07800 N·m`（控制器侧参数见 `config/specs.yaml`） |
 
 ## 模型渲染预览
 

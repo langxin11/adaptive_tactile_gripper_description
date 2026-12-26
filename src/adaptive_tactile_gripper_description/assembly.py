@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -178,6 +179,25 @@ def get_mjcf_path(variant: str = "gripper") -> Path:
     return path
 
 
+def _validate_finite(name: str, value: Any) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} 必须为有限实数，当前为 {value!r}")
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} 必须为有限实数，当前为 {value!r}") from exc
+    if not math.isfinite(num):
+        raise ValueError(f"{name} 必须为有限实数，当前为 {value!r}")
+    return num
+
+
+def _validate_nonnegative_finite(name: str, value: Any) -> float:
+    num = _validate_finite(name, value)
+    if num < 0.0:
+        raise ValueError(f"{name} 必须为非负有限实数，当前为 {value!r}")
+    return num
+
+
 def _load_chassis_spec(
     data_root: Path,
     *,
@@ -185,6 +205,8 @@ def _load_chassis_spec(
     backlash_rad: float | None,
     slide_frictionloss_n: float | None,
     drive_frictionloss_nm: float | None,
+    drive_damping_nms_rad: float | None,
+    drive_armature_kg_m2: float | None,
     appearance: Appearance | None,
 ) -> MjSpec:
     """加载底盘 XML 并按需覆盖机构参数与固定基座设置。"""
@@ -201,21 +223,36 @@ def _load_chassis_spec(
             base.remove(freejoint)
 
     if slide_frictionloss_n is not None:
+        slide_fl = repr(_validate_nonnegative_finite("slide_frictionloss_n", slide_frictionloss_n))
         for jnt_name in ("left_finger_slide", "right_finger_slide"):
             jnt = root.find(f".//joint[@name='{jnt_name}']")
             if jnt is not None:
-                jnt.set("frictionloss", str(slide_frictionloss_n))
+                jnt.set("frictionloss", slide_fl)
 
-    if drive_frictionloss_nm is not None:
-        drive_jnt = root.find(".//joint[@name='gripper_drive']")
-        if drive_jnt is not None:
-            drive_jnt.set("frictionloss", str(drive_frictionloss_nm))
+    drive_jnt = root.find(".//joint[@name='gripper_drive']")
+    if drive_jnt is not None:
+        if drive_frictionloss_nm is not None:
+            drive_jnt.set(
+                "frictionloss",
+                repr(_validate_nonnegative_finite("drive_frictionloss_nm", drive_frictionloss_nm)),
+            )
+        if drive_damping_nms_rad is not None:
+            drive_jnt.set(
+                "damping",
+                repr(_validate_nonnegative_finite("drive_damping_nms_rad", drive_damping_nms_rad)),
+            )
+        if drive_armature_kg_m2 is not None:
+            drive_jnt.set(
+                "armature",
+                repr(_validate_nonnegative_finite("drive_armature_kg_m2", drive_armature_kg_m2)),
+            )
 
     if backlash_rad is not None:
+        backlash_val = _validate_finite("backlash_rad", backlash_rad)
         backlash = root.find(".//joint[@name='gripper_backlash']")
         if backlash is not None:
-            if backlash_rad > 0.0:
-                backlash.set("range", f"{-backlash_rad / 2.0} {backlash_rad / 2.0}")
+            if backlash_val > 0.0:
+                backlash.set("range", f"{-backlash_val / 2.0} {backlash_val / 2.0}")
             else:
                 for parent in root.iter():
                     if backlash in list(parent):
@@ -304,6 +341,8 @@ def build_gripper_spec(
     backlash_rad: float | None = None,
     slide_frictionloss_n: float | None = None,
     drive_frictionloss_nm: float | None = None,
+    drive_damping_nms_rad: float | None = None,
+    drive_armature_kg_m2: float | None = None,
     appearance: str | None = None,
 ) -> MjSpec:
     """按参数模块化组装夹爪 MuJoCo MjSpec。
@@ -315,7 +354,9 @@ def build_gripper_spec(
         fixed_base: 为 True 时移除 ``base_freejoint``，便于直接挂载到地面或机械臂法兰。
         backlash_rad: 可选覆盖 ``gripper_backlash`` 回差总宽度 (rad)；<=0 时移除回差关节。
         slide_frictionloss_n: 可选覆盖左右滑块 ``frictionloss`` (N)。
-        drive_frictionloss_nm: 可选覆盖 ``gripper_drive`` 摩擦 (N·m)。
+        drive_frictionloss_nm: 可选覆盖 ``gripper_drive`` 库仑干摩擦 ``frictionloss`` (N·m)。
+        drive_damping_nms_rad: 可选覆盖 ``gripper_drive`` 黏性阻尼 ``damping`` (N·m·s/rad)。
+        drive_armature_kg_m2: 可选覆盖 ``gripper_drive`` 折算转子等效惯量 ``armature`` (kg·m²)。
         appearance: 外观预设名；省略时沿用资产自带的材质。
 
     返回
@@ -335,6 +376,8 @@ def build_gripper_spec(
         backlash_rad=backlash_rad,
         slide_frictionloss_n=slide_frictionloss_n,
         drive_frictionloss_nm=drive_frictionloss_nm,
+        drive_damping_nms_rad=drive_damping_nms_rad,
+        drive_armature_kg_m2=drive_armature_kg_m2,
     )
 
     if with_camera:

@@ -371,12 +371,60 @@ def test_d435i_inertia_long_axis():
 
 @pytest.mark.parametrize("variant", ["gripper_chassis", "gripper_no_camera", "gripper"])
 def test_only_drive_has_armature(variant):
-    """校验驱动保留原参数，销轴、滑块和回差广义自由度的附加惯量为零。"""
+    """校验驱动关节采用冻结 M1 机械参数、保留执行器保护限幅，且其余广义自由度附加惯量为零。"""
+    specs = get_specs()
+    act_spec = specs["actuator"]
     model = mujoco.MjModel.from_xml_path(str(get_mjcf_path(variant)))
-    assert model.joint("gripper_drive").armature[0] == pytest.approx(0.002074755, abs=1e-12)
-    np.testing.assert_allclose(model.joint("gripper_drive").range, [0, 1.7], atol=1e-8)
-    drive_dof = model.jnt_dofadr[model.joint("gripper_drive").id]
+
+    drive = model.joint("gripper_drive")
+    drive_dof = int(model.jnt_dofadr[drive.id])
+    assert float(model.dof_armature[drive_dof]) == pytest.approx(
+        act_spec["armature_kg_m2"], abs=1e-12
+    )
+    assert float(model.dof_damping[drive_dof]) == pytest.approx(
+        act_spec["damping_nms_rad"], abs=1e-12
+    )
+    assert float(model.dof_frictionloss[drive_dof]) == pytest.approx(
+        act_spec["frictionloss_nm"], abs=1e-12
+    )
+    assert float(model.qpos0[model.jnt_qposadr[drive.id]]) == pytest.approx(0.0, abs=1e-12)
+    np.testing.assert_allclose(drive.range, [0, 1.7], atol=1e-8)
     assert np.flatnonzero(model.dof_armature).tolist() == [drive_dof]
+
+    backlash = model.joint("gripper_backlash")
+    backlash_dof = int(model.jnt_dofadr[backlash.id])
+    half_backlash = act_spec["backlash_rad"] / 2.0
+    np.testing.assert_allclose(backlash.range, [-half_backlash, half_backlash], atol=1e-12)
+    assert float(model.dof_damping[backlash_dof]) == 0.0
+    assert float(model.dof_frictionloss[backlash_dof]) == 0.0
+
+    for pin_name in ("left_link_crank_pin", "right_link_crank_pin"):
+        pin_dof = int(model.jnt_dofadr[model.joint(pin_name).id])
+        assert float(model.dof_damping[pin_dof]) == pytest.approx(0.01, abs=1e-12)
+        assert float(model.dof_frictionloss[pin_dof]) == 0.0
+
+    for slide_name in ("left_finger_slide", "right_finger_slide"):
+        slide_dof = int(model.jnt_dofadr[model.joint(slide_name).id])
+        assert float(model.dof_frictionloss[slide_dof]) == pytest.approx(0.1, abs=1e-12)
+        assert float(model.dof_damping[slide_dof]) == pytest.approx(0.01, abs=1e-12)
+
+    drive_act = model.actuator("gripper_drive")
+    assert float(drive_act.gear[0]) == pytest.approx(1.0, abs=1e-12)
+    np.testing.assert_allclose(drive_act.ctrlrange, [-4.0, 4.0], atol=1e-12)
+    np.testing.assert_allclose(drive_act.forcerange, [-4.0, 4.0], atol=1e-12)
+
+    builder_path = get_data_root() / "tools/build_description.py"
+    if builder_path.is_file():
+        builder = runpy.run_path(str(builder_path))
+        assert builder["DM4310P_ARMATURE_KG_M2"] == act_spec["armature_kg_m2"]
+        assert builder["DM4310P_DAMPING_NMS_RAD"] == act_spec["damping_nms_rad"]
+        assert builder["DM4310P_FRICTIONLOSS_NM"] == act_spec["frictionloss_nm"]
+        assert builder["DM4310P_TORQUE_RATIO"] == act_spec["torque_ratio"]
+        assert builder["DM4310P_COMMAND_DELAY_S"] == act_spec["command_delay_s"]
+        assert (
+            builder["DM4310P_IDENTIFICATION_MODEL_SHA256"]
+            == act_spec["identification"]["model_sha256"]
+        )
 
 
 @pytest.mark.parametrize("variant", ["gripper", "gripper_no_camera"])

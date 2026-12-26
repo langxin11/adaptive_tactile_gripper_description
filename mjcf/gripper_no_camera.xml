@@ -104,7 +104,7 @@
       <site name="tcp" pos="0 0 0.14555" group="4" />
       <body name="motor" pos="0 0 0.04105" quat="1 0 0 9.8354e-08">
         <inertial pos="0 0 0.01304976" mass="0.059605349" fullinertia="8.2802594e-06 8.2802497e-06 9.9379758e-06 -3.1479638e-07 0 0" />
-        <joint name="gripper_drive" solreflimit="0.002 1" solimplimit="0.99 0.999 0.0001 0.5 2" range="0 1.7" armature="0.002074755" damping="0.02532329" frictionloss="0.04" axis="0 0 1" type="hinge" />
+        <joint name="gripper_drive" solreflimit="0.002 1" solimplimit="0.99 0.999 0.0001 0.5 2" range="0 1.7" armature="0.00416527459937307" damping="0.021118973341581693" frictionloss="0.07799569947820048" axis="0 0 1" type="hinge" />
         <joint name="gripper_backlash" solreflimit="0.002 1" solimplimit="0.99 0.999 0.0001 0.5 2" range="-0.0025 0.0025" frictionloss="0" axis="0 0 1" type="hinge" damping="0" armature="0" />
         <geom class="visual" pos="0 0 0.02" quat="1 0 0 0" material="pla_cf_structure" mesh="crank" />
         <geom class="visual" pos="0 0 -0.02905" quat="1 0 0 0" material="anodized_black" mesh="motor" />

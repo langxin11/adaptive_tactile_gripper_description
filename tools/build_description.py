@@ -121,6 +121,21 @@ MEASURED_TOTAL_NO_CAMERA_KG = 0.686000
 # 达妙 DM-J4310P-2EC 官方手册标称整机 0.330 kg，定子与转子拆分为建模估计
 DM4310P_STATOR_MASS_KG = 0.2820
 DM4310P_ROTOR_OUTPUT_MASS_KG = 0.0480
+# MotorFit 500 Hz MIT + 零力矩自由摆台架辨识冻结的 DM-J4310P-2EC M1 物理电机模型
+# （台架单摆重力零位残差 q_offset 不迁移至夹爪零位或 MJCF ref）
+DM4310P_IDENTIFICATION_METHOD = "motorfit"
+DM4310P_IDENTIFICATION_MODEL_FAMILY = "m1"
+DM4310P_IDENTIFICATION_ACTUATOR_ID = "dm_4310p"
+DM4310P_IDENTIFICATION_SAMPLE_RATE_HZ = 500
+DM4310P_IDENTIFICATION_MODEL_SHA256 = (
+    "33779d35a02805bc60c6302a93badbf9f8841aa1461f77ef4d4ecd30135ce5a7"
+)
+DM4310P_ARMATURE_KG_M2 = 0.00416527459937307
+DM4310P_DAMPING_NMS_RAD = 0.021118973341581693
+DM4310P_FRICTIONLOSS_NM = 0.07799569947820048
+DM4310P_TORQUE_RATIO = 0.929484666800832
+DM4310P_COMMAND_DELAY_S = 0.0017652319295170975
+DM4310P_BACKLASH_RAD = 0.005
 
 # HIWIN MGN9R (150mm, 0.38 kg/m) 与 MGN9C (28.9mm 短滑块)
 
@@ -1765,12 +1780,12 @@ def _build_chassis_mjcf(
         _set_inertial_element(rod, rm, rcom, rI)
         rod_masses.append(rm)
 
-    # 配置 DM-J4310P-2EC 电机参数并紧随串联 gripper_backlash
+    # 配置 DM-J4310P-2EC M1 辨识机械参数并紧随串联 gripper_backlash
     drive_jnt = motor.find("joint[@name='gripper_drive']")
     drive_jnt.set("range", f"0 {POSITION_MAX_RAD:.16g}")
-    drive_jnt.set("frictionloss", "0.04")
-    drive_jnt.set("damping", "0.02532329")
-    drive_jnt.set("armature", "0.002074755")
+    drive_jnt.set("frictionloss", repr(DM4310P_FRICTIONLOSS_NM))
+    drive_jnt.set("damping", repr(DM4310P_DAMPING_NMS_RAD))
+    drive_jnt.set("armature", repr(DM4310P_ARMATURE_KG_M2))
     drive_jnt.set("solreflimit", "0.002 1")
     drive_jnt.set("solimplimit", "0.99 0.999 0.0001 0.5 2")
     backlash = ET.Element(
@@ -1779,7 +1794,7 @@ def _build_chassis_mjcf(
             "axis": drive_jnt.get("axis", "0 0 1"),
             "name": "gripper_backlash",
             "type": "hinge",
-            "range": "-0.0025 0.0025",
+            "range": f"{-DM4310P_BACKLASH_RAD / 2.0:g} {DM4310P_BACKLASH_RAD / 2.0:g}",
             "frictionloss": "0",
             "damping": "0",
             "armature": "0",
@@ -2706,11 +2721,28 @@ actuator:
   rotor_output_mass_kg: {DM4310P_ROTOR_OUTPUT_MASS_KG:.4f}
   rated_torque_nm: 3.5
   peak_torque_nm: 12.5
-  # 定转子拆分为估计。反射换算沿用转子侧参数假设。
-  armature_kg_m2: 0.002074755
-  damping_nms_rad: 0.02532329
-  frictionloss_nm: 0.04
-  backlash_rad: 0.005
+  # 定转子质量拆分为估计；以下机械与控制器侧动力学参数来自 MotorFit 500 Hz M1 台架辨识。
+  armature_kg_m2: {DM4310P_ARMATURE_KG_M2!r}
+  damping_nms_rad: {DM4310P_DAMPING_NMS_RAD!r}
+  frictionloss_nm: {DM4310P_FRICTIONLOSS_NM!r}
+  backlash_rad: {DM4310P_BACKLASH_RAD!r}
+  # 以下为控制器侧参数，不写入 MJCF <motor>（MJCF 保持 gear=1 与 ±4 N·m 保护限幅）。
+  torque_ratio: {DM4310P_TORQUE_RATIO!r}
+  command_delay_s: {DM4310P_COMMAND_DELAY_S!r}
+  identification:
+    method: {DM4310P_IDENTIFICATION_METHOD}
+    model_family: {DM4310P_IDENTIFICATION_MODEL_FAMILY}
+    actuator_id: {DM4310P_IDENTIFICATION_ACTUATOR_ID}
+    sample_rate_hz: {DM4310P_IDENTIFICATION_SAMPLE_RATE_HZ}
+    model_sha256: "{DM4310P_IDENTIFICATION_MODEL_SHA256}"
+    mjcf_applied_parameters: [armature_kg_m2, damping_nms_rad, frictionloss_nm]
+    controller_side_parameters: [torque_ratio, command_delay_s]
+    excluded_bench_parameters: [q_offset]
+    note: >
+      由 MotorFit 500 Hz MIT + 零力矩自由摆台架辨识并冻结的 DM-J4310P-2EC M1 物理模型。
+      armature_kg_m2、damping_nms_rad 与 frictionloss_nm 已写入 MJCF gripper_drive 关节；
+      MJCF <motor> 保持 gear=1 与 ±4 N·m 保护限幅，torque_ratio 与 command_delay_s 归属下游仿真控制器侧；
+      台架单摆重力零位残差 q_offset（0.02140 rad）不迁移至夹爪零位或 MJCF ref。
 
 camera:
   model: Intel RealSense D435i

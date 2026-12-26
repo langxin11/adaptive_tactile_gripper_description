@@ -8,7 +8,7 @@ source:
   microversion_id: "63ba637a284b7af6e2491519"
   onshape_to_robot_version: "1.8.4"
   raw_mjcf_sha256: "f3133a6947d0aa9abd61e81f353455d8e3b53eccc23102d00e842e6efc961c89"
-  generator_mujoco_version: "4.0.1"
+  generator_mujoco_version: "4.1.0"
   mesh_sha256:
     bearing_8x4x2.stl: "d5e1a4f2ed51e8c42757ba93dbb663a9a6aca97a67d99afacd35e8aeba7c4478"
     bearing_8x4x2_2.stl: "27011f276f71737207cf9f2ca79ca3098c7d884838fd134a34c3a2d6734b5027"
@@ -82,11 +82,28 @@ actuator:
   rotor_output_mass_kg: 0.0480
   rated_torque_nm: 3.5
   peak_torque_nm: 12.5
-  # 定转子拆分为估计。反射换算沿用转子侧参数假设。
-  armature_kg_m2: 0.002074755
-  damping_nms_rad: 0.02532329
-  frictionloss_nm: 0.04
+  # 定转子质量拆分为估计；以下机械与控制器侧动力学参数来自 MotorFit 500 Hz M1 台架辨识。
+  armature_kg_m2: 0.00416527459937307
+  damping_nms_rad: 0.021118973341581693
+  frictionloss_nm: 0.07799569947820048
   backlash_rad: 0.005
+  # 以下为控制器侧参数，不写入 MJCF <motor>（MJCF 保持 gear=1 与 ±4 N·m 保护限幅）。
+  torque_ratio: 0.929484666800832
+  command_delay_s: 0.0017652319295170975
+  identification:
+    method: motorfit
+    model_family: m1
+    actuator_id: dm_4310p
+    sample_rate_hz: 500
+    model_sha256: "33779d35a02805bc60c6302a93badbf9f8841aa1461f77ef4d4ecd30135ce5a7"
+    mjcf_applied_parameters: [armature_kg_m2, damping_nms_rad, frictionloss_nm]
+    controller_side_parameters: [torque_ratio, command_delay_s]
+    excluded_bench_parameters: [q_offset]
+    note: >
+      由 MotorFit 500 Hz MIT + 零力矩自由摆台架辨识并冻结的 DM-J4310P-2EC M1 物理模型。
+      armature_kg_m2、damping_nms_rad 与 frictionloss_nm 已写入 MJCF gripper_drive 关节；
+      MJCF <motor> 保持 gear=1 与 ±4 N·m 保护限幅，torque_ratio 与 command_delay_s 归属下游仿真控制器侧；
+      台架单摆重力零位残差 q_offset（0.02140 rad）不迁移至夹爪零位或 MJCF ref。
 
 camera:
   model: Intel RealSense D435i

@@ -1,9 +1,17 @@
 # 更新日志
 
-## 未发布
+## 0.4.0 - 2026-12-26
 
-- 将 Python 依赖下限提高至 MuJoCo 4.1.0，保留 `<5` 上限。`uv.lock` 锁定 4.1.0，已有 MJCF、碰撞参数和网格保持不变。
-- 增加双侧 PTS 预生成模型与动态装配模型的首次接触和曲柄隔套限位配对检查。
+### 新增
+
+- 增加可选依赖组 `panda`（`robot-descriptions`）及 [examples/panda_assembly.py](examples/panda_assembly.py) 整机装配预览、抓取自测与双栏装配坐标系示意图导出（默认 `+45°` 法兰偏航）。
+- 在 `build_gripper_spec()` 中新增向后兼容的可选关键字参数 `drive_damping_nms_rad` 与 `drive_armature_kg_m2`，并为机械覆盖参数补充有限值与非负域校验。
+- 增加双侧 PTS 预生成模型与动态装配模型的首次接触和曲柄隔套限位配对检查，并完善全量 MJCF 物理基线覆盖。
+
+### 变更
+
+- 接入 MotorFit 500 Hz 辨识冻结的 DM-J4310P-2EC M1 物理电机模型（SHA-256 `33779d35a02805bc60c6302a93badbf9f8841aa1461f77ef4d4ecd30135ce5a7`）：将机械参数 `armature`（`0.00416527459937307 kg·m²`）、`damping`（`0.021118973341581693 N·m·s/rad`）与 `frictionloss`（`0.07799569947820048 N·m`）同步至 `tools/build_description.py` 命名常量、`mjcf/gripper_chassis.xml`、预生成整机 MJCF、`config/specs.yaml` 及 `tests/physics_baseline.json`；在 `config/specs.yaml` 的 `actuator` 段记录控制器侧参数 `torque_ratio`（`0.929484666800832`）、`command_delay_s`（`0.0017652319295170975 s`）与 `identification` 溯源元数据，明确排除台架零位残差 `q_offset`；保持 MJCF `<motor>` `gear="1"` 与 `±4 N·m` 保护限幅，并完整保留 `gripper_backlash`、连杆与滑块阻尼/摩擦及限位约束。
+- 将 Python 依赖下限提高至 MuJoCo 4.1.0，保留 `<5` 上限，`uv.lock` 锁定 4.1.0，碰撞参数与网格保持不变。
 
 ## 0.3.1 - 2026-11-28
 

@@ -107,7 +107,7 @@ uv run atg-description render
 
 ## 开发与检查
 
-准备 Python 3.12、uv 与 Noto Sans CJK 字体（Pyright 已包含在 `dev` 依赖组中）。如需在本地用 `robot-descriptions` 预览 Panda + 夹爪装配，可按需运行 `uv run --extra panda python examples/panda_assembly.py --check --grasp-test`。完整资产重建需要原始 Onshape 导出；在仓库根目录准备好导出资产后，按以下命令重建并运行检查。
+准备 Python 3.12、uv 与 Noto Sans CJK 字体（Pyright 已包含在 `dev` 依赖组中）。如需在本地用 `robot-descriptions` 预览 Panda + 夹爪装配（纯力矩 + `gravcomp = 1.0`，对齐 `libfranka`），可按需运行 `uv run --extra panda python examples/panda_assembly.py --check --grasp-test`。完整资产重建需要原始 Onshape 导出；在仓库根目录准备好导出资产后，按以下命令重建并运行检查。
 
 ```bash
 python3 tools/setup_onshape_key.py

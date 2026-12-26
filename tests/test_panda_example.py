@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import inspect
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -117,7 +118,85 @@ def test_missing_robot_descriptions_message(monkeypatch, capsys):
     assert "--extra panda" in capsys.readouterr().err
 
 
-def test_synthetic_panda_position_and_grasp(tmp_path):
+def _assert_torque_and_gravcomp(
+    model: mujoco.MjModel, *, zero_gravcomp_bodies: tuple[str, ...] = ()
+) -> None:
+    assert model.opt.timestep == pytest.approx(0.001, abs=1e-12)
+    assert model.opt.integrator == mujoco.mjtIntegrator.mjINT_IMPLICITFAST
+    assert model.opt.cone == mujoco.mjtCone.mjCONE_ELLIPTIC
+    assert np.all(model.dof_armature[:7] > 0.0)
+    assert np.allclose(model.key("home").ctrl[:7], 0.0)
+    for idx in range(7):
+        limit = 87.0 if idx < 4 else 12.0
+        assert model.actuator_dyntype[idx] == mujoco.mjtDyn.mjDYN_NONE
+        assert model.actuator_gaintype[idx] == mujoco.mjtGain.mjGAIN_FIXED
+        assert model.actuator_biastype[idx] == mujoco.mjtBias.mjBIAS_NONE
+        assert model.actuator_gainprm[idx, 0] == pytest.approx(1.0)
+        assert np.allclose(model.actuator_biasprm[idx], 0.0)
+        assert model.actuator_ctrllimited[idx] == 1
+        assert model.actuator_forcelimited[idx] == 1
+        assert np.allclose(model.actuator_ctrlrange[idx], [-limit, limit])
+        assert np.allclose(model.actuator_forcerange[idx], [-limit, limit])
+
+    zero_set = set(zero_gravcomp_bodies)
+    assert float(model.body_gravcomp[0]) == 0.0
+    for bid in range(1, model.nbody):
+        bname = model.body(bid).name
+        expected = 0.0 if bname in zero_set else 1.0
+        assert float(model.body_gravcomp[bid]) == pytest.approx(expected, abs=1e-12), bname
+
+    # 力矩钳位实测：超限指令必须严格钳位至 ±87 / ±12 N·m
+    data = mujoco.MjData(model)
+    mujoco.mj_resetDataKeyframe(model, data, model.key("home").id)
+    data.ctrl[:] = 0.0
+    data.ctrl[0] = 100.0
+    data.ctrl[4] = 20.0
+    mujoco.mj_step(model, data)
+    assert float(data.actuator_force[0]) == pytest.approx(87.0, abs=1e-6)
+    assert float(data.actuator_force[4]) == pytest.approx(12.0, abs=1e-6)
+
+    # 重力补偿保姿实测：ctrl[:7] = 0 步进后臂身无重力塌落
+    mujoco.mj_resetDataKeyframe(model, data, model.key("home").id)
+    mujoco.mj_forward(model, data)
+    home_qpos = data.qpos[:7].copy()
+    data.ctrl[:] = 0.0
+    for _ in range(500):
+        mujoco.mj_step(model, data)
+    assert np.all(np.isfinite(data.qpos))
+    assert float(np.max(np.abs(data.qpos[:7] - home_qpos))) < 1e-4
+
+
+def test_position_servo_mode_removed():
+    example = _load_panda_example()
+    assert "actuator_mode" not in inspect.signature(example.build_panda_gripper_spec).parameters
+    assert "actuator_mode" not in inspect.signature(example.run_self_test).parameters
+    assert "actuator_mode" not in inspect.signature(example._step_gripper_closure).parameters
+    with pytest.raises(SystemExit):
+        example._build_parser().parse_args(["--actuator-mode", "position"])
+
+
+def test_convert_arm_actuators_fallback_and_count_validation():
+    example = _load_panda_example()
+    # 缺少显式 forcerange 时应回落至 PANDA_ARM_TORQUE_LIMITS_NM；非 7 轴应报错
+    xml_no_limits = _SYNTHETIC_PANDA_XML.replace(' forcerange="-87 87"', "").replace(
+        ' forcerange="-12 12"', ""
+    )
+    spec = mujoco.MjSpec.from_string(xml_no_limits)
+    example._convert_arm_actuators_to_torque(spec)
+    for idx, act in enumerate(spec.actuators):
+        limit = 87.0 if idx < 4 else 12.0
+        assert np.allclose(act.forcerange, [-limit, limit])
+        assert np.allclose(act.ctrlrange, [-limit, limit])
+        assert act.forcelimited == mujoco.mjtLimited.mjLIMITED_TRUE
+        assert act.ctrllimited == mujoco.mjtLimited.mjLIMITED_TRUE
+
+    bad_spec = mujoco.MjSpec.from_string(_SYNTHETIC_PANDA_XML)
+    bad_spec.delete(bad_spec.actuators[-1])
+    with pytest.raises(ValueError, match="7"):
+        example._convert_arm_actuators_to_torque(bad_spec)
+
+
+def test_synthetic_panda_torque_default_and_grasp(tmp_path):
     example = _load_panda_example()
     panda_xml = _write_synthetic_panda(tmp_path)
 
@@ -125,10 +204,11 @@ def test_synthetic_panda_position_and_grasp(tmp_path):
         left_sensor="pts_2_0",
         right_sensor="pts_2_0",
         with_camera=True,
-        actuator_mode="position",
         panda_xml=panda_xml,
     )
     model = spec.compile()
+    _assert_torque_and_gravcomp(model)
+
     data = mujoco.MjData(model)
     home_id = model.key("home").id
     assert model.key_qpos.shape[1] == model.nq
@@ -155,19 +235,26 @@ def test_synthetic_panda_position_and_grasp(tmp_path):
     assert np.allclose(rel_pos, [0.0, 0.0, 0.107], atol=1e-6)
     assert np.allclose(rel_rot, expected_rot, atol=1e-6)
 
+    # 导出到独立目录后必须可直接由 MjModel.from_xml_path 重载并保持纯力矩与重力补偿
+    export_xml = tmp_path / "exported" / "panda_pts_torque.xml"
+    assert example.main(["--panda-xml", str(panda_xml), "--export-xml", str(export_xml)]) == 0
+    reloaded = mujoco.MjModel.from_xml_path(str(export_xml))
+    _assert_torque_and_gravcomp(reloaded)
+
     summary = example.run_self_test(
         left_sensor="pts_2_0",
         right_sensor="pts_2_0",
         with_camera=True,
-        actuator_mode="position",
         panda_xml=panda_xml,
         grasp_test=True,
     )
+    assert summary["arm_hold_error_rad"] < 1e-4
+    assert summary["clamped_torques_nm"] == pytest.approx([87.0, 12.0], abs=1e-6)
     assert summary["tactile_fz_n"]["left"] > 0.5
     assert summary["tactile_fz_n"]["right"] > 0.5
 
 
-def test_synthetic_panda_torque_and_heterogeneous_sensors(tmp_path):
+def test_synthetic_panda_heterogeneous_sensors_and_yaw(tmp_path):
     example = _load_panda_example()
     panda_xml = _write_synthetic_panda(tmp_path)
 
@@ -176,10 +263,11 @@ def test_synthetic_panda_torque_and_heterogeneous_sensors(tmp_path):
         right_sensor="soft_dome",
         with_camera=False,
         flange_yaw_deg=-45.0,
-        actuator_mode="torque",
         panda_xml=panda_xml,
     )
     model = spec.compile()
+    _assert_torque_and_gravcomp(model)
+
     data = mujoco.MjData(model)
     mujoco.mj_resetDataKeyframe(model, data, model.key("home").id)
     mujoco.mj_forward(model, data)
@@ -194,20 +282,12 @@ def test_synthetic_panda_torque_and_heterogeneous_sensors(tmp_path):
         ]
     )
     assert np.allclose(link7_rot.T @ base_rot, expected_rot, atol=1e-6)
-    assert model.opt.cone == mujoco.mjtCone.mjCONE_ELLIPTIC
-    assert np.allclose(model.key("home").ctrl[:7], 0.0)
-    for idx in range(7):
-        assert model.actuator_biastype[idx] == mujoco.mjtBias.mjBIAS_NONE
-        assert model.actuator_gainprm[idx, 0] == pytest.approx(1.0)
-        limit = 87.0 if idx < 4 else 12.0
-        assert np.allclose(model.actuator_ctrlrange[idx], [-limit, limit])
 
     summary = example.run_self_test(
         left_sensor="paxini_m2824",
         right_sensor="soft_dome",
         with_camera=False,
         flange_yaw_deg=-45.0,
-        actuator_mode="torque",
         panda_xml=panda_xml,
         grasp_test=True,
     )
@@ -237,17 +317,23 @@ def test_synthetic_panda_render_mounting_diagram(tmp_path):
     assert (get_data_root() / "docs" / "images" / "panda_mounting_yaw45.png").is_file()
 
 
-def test_real_robot_descriptions_panda():
+def test_real_robot_descriptions_panda(tmp_path):
     pytest.importorskip("robot_descriptions")
     example = _load_panda_example()
     summary = example.run_self_test(
         left_sensor="pts_2_0",
         right_sensor="pts_2_0",
         with_camera=True,
-        actuator_mode="position",
         grasp_test=True,
     )
     assert summary["nq"] == 13
     assert summary["nu"] == 8
+    assert summary["arm_hold_error_rad"] < 1e-4
+    assert summary["clamped_torques_nm"] == pytest.approx([87.0, 12.0], abs=1e-6)
     assert summary["tactile_fz_n"]["left"] > 0.5
     assert summary["tactile_fz_n"]["right"] > 0.5
+
+    export_xml = tmp_path / "real_panda_torque_export.xml"
+    assert example.main(["--export-xml", str(export_xml)]) == 0
+    reloaded = mujoco.MjModel.from_xml_path(str(export_xml))
+    _assert_torque_and_gravcomp(reloaded)

@@ -214,13 +214,14 @@ reader = TactileForceReader(
 ```bash
 # 按需安装可选依赖（首次导入 panda_mj_description 会缓存 mujoco_menagerie 资产）
 uv sync --extra panda
-# 运行装配检查与触觉抓握自测
+# 运行装配、纯力矩限幅、gravcomp=1.0 保姿与触觉抓握自测
 uv run --extra panda python examples/panda_assembly.py --check --grasp-test
-# 指定异构传感器、安装偏航角与力矩模式
+# 指定异构传感器与安装偏航角
 uv run --extra panda python examples/panda_assembly.py \
   --left-sensor paxini_m2824 --right-sensor soft_dome \
-  --flange-yaw-deg -45 --actuator-mode torque --check --grasp-test
-# 离屏渲染整机与 D435i 视角 / 导出双栏装配坐标系示意图（省略后缀可同时导出 PNG 与矢量 PDF）/ 启动交互窗口
+  --flange-yaw-deg -45 --check --grasp-test
+# 导出独立可重载的纯力矩合并 MJCF / 离屏渲染整机与 D435i 视角 / 导出双栏装配坐标系示意图 / 启动交互窗口
+uv run --extra panda python examples/panda_assembly.py --export-xml /tmp/panda_torque.xml
 uv run --extra panda python examples/panda_assembly.py --render /tmp/panda_preview.png
 uv run --extra panda python examples/panda_assembly.py --render-diagram docs/images/panda_mounting_yaw45.png
 uv run --extra panda python examples/panda_assembly.py --viewer
@@ -229,11 +230,11 @@ uv run --extra panda python examples/panda_assembly.py --viewer
 ![Franka Panda + 夹爪默认 +45° 装配与基座坐标系](images/panda_mounting_yaw45.png)
 
 装配时需注意以下 5 点（[examples/panda_assembly.py](../examples/panda_assembly.py) 已内置处理）：
-1. 加载 `panda_mj_description.PACKAGE_PATH` 下的无手爪模型 `panda_nohand.xml`，而非默认带原厂手爪的 `panda.xml`。
+1. 加载 `panda_mj_description.PACKAGE_PATH` 下的无手爪模型 `panda_nohand.xml`，而非默认带原厂手爪的 `panda.xml`；导出合并 MJCF 前自动将 Panda 与夹爪网格路径规范化为绝对路径，确保 `--export-xml` 产物可直接由 `mujoco.MjModel.from_xml_path` 重载。
 2. 调用 `build_gripper_spec(..., fixed_base=True)` 移除 `base_freejoint`，并通过 `MjSpec.attach(..., prefix="gripper/", frame=...)` 挂载到 `link7` 末端 `pos=[0, 0, 0.107]` 处。
-3. 挂载前先删除 `panda_nohand.xml` 原有的 7 自由度 `home` keyframe，并在装配完成后按新的 `nq` / `nu` 重建，否则直接 `compile()` 会报维度冲突。
+3. 挂载前先删除 `panda_nohand.xml` 原有的 7 自由度 `home` keyframe，并在装配完成后按新的 `nq` / `nu` 重建（前 7 维 `ctrl` 恒置零），否则直接 `compile()` 会报维度冲突。
 4. `--flange-yaw-deg` 默认值为 `45`（对齐 Panda 4×M6 法兰孔，且在 `joint7 = +45°` 时 D435i 朝外侧工作空间 `+X`、双指左右开合；如需改朝内侧可传 `-45` 或 `-135`，避免 `+135` 与 `link7` 凸台干涉）。
-5. `panda_nohand.xml` 默认 7 个臂关节为高刚度位置伺服执行器（`<general gainprm="4500" ...>`）；若仿真关节力矩/阻抗控制，请切换 `--actuator-mode torque` 将其转为纯力矩执行器并把对应 `home` `ctrl` 置零。
+5. **纯力矩控制 + 内置重力补偿（对齐 `libfranka`）**：脚本无条件将 Panda 7 个臂关节执行器转为纯力矩接口（`dyntype=none`、`gaintype=fixed`、`gainprm[0]=1`、`biastype=none`、`forcerange/ctrlrange` 显式锁定 `±87 N·m` / `±12 N·m`、保留 `armature > 0`），固化 `timestep=0.001`（1 kHz）、`integrator=implicitfast` 与全局椭圆摩擦锥 `cone=elliptic`，并对 Panda 与夹爪全部非 `world` 刚体设置 `gravcomp=1.0`（与 `libfranka` 语义一致，**严禁外部控制器再叠加重力补偿项**；场景中被抓物体保持 `gravcomp=0.0` 正常受重力）。
 
 ---
 

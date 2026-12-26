@@ -4,9 +4,17 @@
 本脚本仅依赖可选依赖组 ``panda``（``robot-descriptions``），不影响核心描述包在
 ROS 2 或离线环境下的安装与使用。
 
+Panda 7 轴臂部无条件配置为对齐 ``libfranka`` 语义的**纯力矩控制接口**：
+- 固定 1 kHz 物理步长（``timestep = 0.001``）、``implicitfast`` 积分器与全局椭圆摩擦锥；
+- 7 轴保留 ``armature > 0``，并显式启用 ``±87 N·m``（1–4 轴）/ ``±12 N·m``（5–7 轴）力矩限幅；
+- Panda 连杆与夹爪所有非 ``world`` 刚体均设置 ``gravcomp = 1.0``（仿真内置重力补偿，
+  与 ``libfranka`` 一致；**严禁外部控制器再叠加重力补偿项**）；场景中后添加的被抓物体保持
+  ``gravcomp = 0.0`` 正常受重力。
+
 常见用法：
     uv run --extra panda python examples/panda_assembly.py --check --grasp-test
     uv run --extra panda python examples/panda_assembly.py --render /tmp/panda_preview.png
+    uv run --extra panda python examples/panda_assembly.py --export-xml /tmp/panda_torque.xml
     uv run --extra panda python examples/panda_assembly.py --viewer
 """
 
@@ -15,10 +23,11 @@ from __future__ import annotations
 import argparse
 import importlib
 import importlib.util
+import math
 import os
 import sys
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 if importlib.util.find_spec("adaptive_tactile_gripper_description") is None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -42,6 +51,8 @@ _mj: Any = mujoco
 PANDA_FLANGE_POS_M = (0.0, 0.0, 0.107)
 DEFAULT_FLANGE_YAW_DEG = 45.0
 DEFAULT_PANDA_HOME_QPOS = (0.0, 0.0, 0.0, -1.57079, 0.0, 1.57079, -0.7853)
+PANDA_ARM_TORQUE_LIMITS_NM = (87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0)
+PANDA_TORQUE_TIMESTEP_S = 0.001
 GRIPPER_PREFIX = "gripper/"
 
 # 面向中文论文出版图的笛卡尔三轴配色与排版参数
@@ -110,15 +121,39 @@ def _count_spec_nq(spec: Any) -> int:
     return nq
 
 
+def _absolutize_mesh_files(spec: Any, base_dir: Path) -> None:
+    """将 MjSpec 中所有相对网格路径解析为绝对路径，保证导出合并 XML 后可从任意目录重载。"""
+    mesh_root = (base_dir / spec.meshdir).resolve() if spec.meshdir else base_dir.resolve()
+    for mesh in spec.meshes:
+        if mesh.file:
+            mesh_path = Path(mesh.file)
+            if not mesh_path.is_absolute():
+                mesh.file = str((mesh_root / mesh_path).resolve())
+    spec.meshdir = ""
+
+
 def _convert_arm_actuators_to_torque(spec: Any) -> None:
-    """将 Panda 臂部执行器由默认高刚度位置伺服转为纯力矩接口（保留各轴力矩限幅）。"""
-    for act in spec.actuators:
+    """将 Panda 7 轴执行器无条件转为对齐 ``libfranka`` 的纯力矩接口并显式固化力矩限幅。"""
+    if len(spec.actuators) != len(PANDA_ARM_TORQUE_LIMITS_NM):
+        raise ValueError(
+            f"Panda 臂部必须恰好包含 {len(PANDA_ARM_TORQUE_LIMITS_NM)} 个执行器，"
+            f"当前为 {len(spec.actuators)}"
+        )
+    for act, default_limit in zip(spec.actuators, PANDA_ARM_TORQUE_LIMITS_NM, strict=True):
+        raw_low, raw_high = float(act.forcerange[0]), float(act.forcerange[1])
+        if math.isfinite(raw_low) and math.isfinite(raw_high) and raw_low < raw_high:
+            low, high = raw_low, raw_high
+        else:
+            low, high = -default_limit, default_limit
         act.dyntype = _mj.mjtDyn.mjDYN_NONE
         act.gaintype = _mj.mjtGain.mjGAIN_FIXED
         act.biastype = _mj.mjtBias.mjBIAS_NONE
         act.gainprm = [1.0, *([0.0] * 9)]
         act.biasprm = [0.0] * 10
-        act.ctrlrange = list(act.forcerange)
+        act.forcerange = [low, high]
+        act.ctrlrange = [low, high]
+        act.forcelimited = _mj.mjtLimited.mjLIMITED_TRUE
+        act.ctrllimited = _mj.mjtLimited.mjLIMITED_TRUE
 
 
 def _add_preview_stage(spec: Any) -> None:
@@ -185,17 +220,20 @@ def build_panda_gripper_spec(
     with_camera: bool = True,
     appearance: str | None = None,
     flange_yaw_deg: float = DEFAULT_FLANGE_YAW_DEG,
-    actuator_mode: Literal["position", "torque"] = "position",
     backlash_rad: float | None = None,
     with_floor: bool = True,
     panda_xml: str | Path | None = None,
     prefix: str = GRIPPER_PREFIX,
 ) -> Any:
-    """加载 ``panda_nohand.xml`` 并将本自适应触觉夹爪装配到 ``link7`` 末端法兰。"""
-    if actuator_mode not in ("position", "torque"):
-        raise ValueError(f"actuator_mode 必须为 'position' 或 'torque'，当前为 {actuator_mode!r}")
+    """加载 ``panda_nohand.xml`` 并将本自适应触觉夹爪装配到 ``link7`` 末端法兰。
 
-    spec = _mj.MjSpec.from_file(str(resolve_panda_nohand_xml(panda_xml)))
+    返回的 ``MjSpec`` 已固化为对齐 ``libfranka`` 的纯力矩控制配置：
+    7 轴纯力矩执行器、1 kHz 步长（``0.001 s``）、``implicitfast`` 积分器、全局椭圆摩擦锥，
+    以及所有 Panda 与夹爪非 ``world`` 刚体 ``gravcomp = 1.0``（严禁外控再叠加重力项）。
+    """
+    panda_path = resolve_panda_nohand_xml(panda_xml)
+    spec = _mj.MjSpec.from_file(str(panda_path))
+    _absolutize_mesh_files(spec, panda_path.parent)
 
     key_names = [key.name for key in spec.keys]
     if "home" in key_names:
@@ -210,8 +248,24 @@ def build_panda_gripper_spec(
     if len(home_arm_qpos) != arm_nq:
         home_arm_qpos = list(DEFAULT_PANDA_HOME_QPOS[:arm_nq])
 
-    if actuator_mode == "torque":
-        _convert_arm_actuators_to_torque(spec)
+    arm_joints = list(spec.joints)
+    if len(arm_joints) != len(PANDA_ARM_TORQUE_LIMITS_NM):
+        raise ValueError(
+            f"Panda 臂部必须恰好包含 {len(PANDA_ARM_TORQUE_LIMITS_NM)} 个关节，"
+            f"当前为 {len(arm_joints)}"
+        )
+    for jnt in arm_joints:
+        if float(jnt.armature) <= 0.0:
+            raise ValueError(
+                f"Panda 臂部关节 {jnt.name!r} 必须保留 armature > 0（当前为 {jnt.armature}）"
+            )
+
+    _convert_arm_actuators_to_torque(spec)
+
+    spec.compiler.autolimits = True
+    spec.option.integrator = _mj.mjtIntegrator.mjINT_IMPLICITFAST
+    spec.option.timestep = PANDA_TORQUE_TIMESTEP_S
+    spec.option.cone = _mj.mjtCone.mjCONE_ELLIPTIC
 
     yaw_rad = float(np.deg2rad(flange_yaw_deg))
     mount_frame = spec.body("link7").add_frame(
@@ -227,14 +281,19 @@ def build_panda_gripper_spec(
         backlash_rad=backlash_rad,
         appearance=appearance,
     )
+    gripper_mesh_base = Path(gripper_spec.meshdir) if gripper_spec.meshdir else Path.cwd()
+    _absolutize_mesh_files(gripper_spec, gripper_mesh_base)
     spec.attach(gripper_spec, prefix=prefix, frame=mount_frame)
 
     spec.add_exclude(bodyname1="link7", bodyname2=f"{prefix}base")
     if with_camera:
         spec.add_exclude(bodyname1="link7", bodyname2=f"{prefix}cam_camera_assembly")
 
-    if "soft_dome" in (left_sensor, right_sensor):
-        spec.option.cone = _mj.mjtCone.mjCONE_ELLIPTIC
+    # 方案 B（对齐 libfranka）：对 Panda 与夹爪全部非 world 刚体启用仿真内置重力补偿，
+    # 严禁外部控制器再叠加重力项；后续添加到场景的被抓物体保持 gravcomp = 0.0 正常受重力。
+    for body in spec.bodies:
+        if body.name != "world":
+            body.gravcomp = 1.0
 
     if with_floor:
         _add_preview_stage(spec)
@@ -242,8 +301,7 @@ def build_panda_gripper_spec(
     total_nq = _count_spec_nq(spec)
     total_nu = len(spec.actuators)
     qpos = home_arm_qpos + [0.0] * (total_nq - arm_nq)
-    arm_ctrl = list(home_arm_qpos) if actuator_mode == "position" else [0.0] * arm_nu
-    ctrl = arm_ctrl + [0.0] * (total_nu - arm_nu)
+    ctrl = [0.0] * arm_nu + [0.0] * (total_nu - arm_nu)
     spec.add_key(name="home", qpos=qpos, ctrl=ctrl)
     return spec
 
@@ -252,23 +310,73 @@ def _step_gripper_closure(
     model: Any,
     data: Any,
     *,
-    actuator_mode: Literal["position", "torque"],
     prefix: str,
     drive_torque_nm: float = 1.5,
     duration_s: float = 0.6,
 ) -> None:
-    arm_nu = 7
+    arm_nu = len(PANDA_ARM_TORQUE_LIMITS_NM)
     drive_act_id = model.actuator(f"{prefix}gripper_drive").id
-    ctrl_low = model.actuator_ctrlrange[:arm_nu, 0]
-    ctrl_high = model.actuator_ctrlrange[:arm_nu, 1]
     steps = max(1, int(round(duration_s / float(model.opt.timestep))))
 
+    # 臂部已通过 gravcomp = 1.0 完成重力补偿，保持纯零指令即可，严禁再写入 qfrc_bias。
     for _ in range(steps):
-        _mj.mj_step1(model, data)
-        if actuator_mode == "torque":
-            data.ctrl[:arm_nu] = np.clip(data.qfrc_bias[:arm_nu], ctrl_low, ctrl_high)
+        data.ctrl[:arm_nu] = 0.0
         data.ctrl[drive_act_id] = drive_torque_nm
-        _mj.mj_step2(model, data)
+        _mj.mj_step(model, data)
+
+
+def _validate_torque_control_model(
+    model: Any,
+    *,
+    zero_gravcomp_bodies: tuple[str, ...] = (),
+) -> None:
+    """核验纯力矩执行器、1 kHz 求解器选项、关节 armature 与方案 B 重力补偿配置。"""
+    arm_nu = len(PANDA_ARM_TORQUE_LIMITS_NM)
+    if not math.isclose(float(model.opt.timestep), PANDA_TORQUE_TIMESTEP_S, abs_tol=1e-12):
+        raise RuntimeError(f"仿真步长应为 {PANDA_TORQUE_TIMESTEP_S} s，实际为 {model.opt.timestep}")
+    if int(model.opt.integrator) != int(_mj.mjtIntegrator.mjINT_IMPLICITFAST):
+        raise RuntimeError(f"积分器应为 mjINT_IMPLICITFAST，实际为 {model.opt.integrator}")
+    if int(model.opt.cone) != int(_mj.mjtCone.mjCONE_ELLIPTIC):
+        raise RuntimeError(f"摩擦锥应为 mjCONE_ELLIPTIC，实际为 {model.opt.cone}")
+
+    if not bool(np.all(model.dof_armature[:arm_nu] > 0.0)):
+        raise RuntimeError(f"Panda 7 轴关节必须保留 armature > 0：{model.dof_armature[:arm_nu]}")
+
+    if not np.allclose(model.key("home").ctrl[:arm_nu], 0.0, atol=1e-12):
+        raise RuntimeError(
+            f"home keyframe 前 7 维 ctrl 必须全零：{model.key('home').ctrl[:arm_nu]}"
+        )
+
+    for idx, limit in enumerate(PANDA_ARM_TORQUE_LIMITS_NM):
+        if int(model.actuator_dyntype[idx]) != int(_mj.mjtDyn.mjDYN_NONE):
+            raise RuntimeError(f"轴 {idx + 1} 执行器 dyntype 必须为 mjDYN_NONE")
+        if int(model.actuator_gaintype[idx]) != int(_mj.mjtGain.mjGAIN_FIXED):
+            raise RuntimeError(f"轴 {idx + 1} 执行器 gaintype 必须为 mjGAIN_FIXED")
+        if int(model.actuator_biastype[idx]) != int(_mj.mjtBias.mjBIAS_NONE):
+            raise RuntimeError(f"轴 {idx + 1} 执行器 biastype 必须为 mjBIAS_NONE")
+        if not math.isclose(float(model.actuator_gainprm[idx, 0]), 1.0, abs_tol=1e-12):
+            raise RuntimeError(f"轴 {idx + 1} 执行器 gainprm[0] 必须为 1.0")
+        if not np.allclose(model.actuator_biasprm[idx], 0.0, atol=1e-12):
+            raise RuntimeError(f"轴 {idx + 1} 执行器 biasprm 必须全零")
+        if int(model.actuator_ctrllimited[idx]) != 1 or int(model.actuator_forcelimited[idx]) != 1:
+            raise RuntimeError(f"轴 {idx + 1} 执行器必须显式开启 ctrllimited 与 forcelimited")
+        expected_range = [-limit, limit]
+        if not np.allclose(model.actuator_ctrlrange[idx], expected_range, atol=1e-9):
+            raise RuntimeError(
+                f"轴 {idx + 1} ctrlrange 应为 {expected_range}，实际为 {model.actuator_ctrlrange[idx]}"
+            )
+        if not np.allclose(model.actuator_forcerange[idx], expected_range, atol=1e-9):
+            raise RuntimeError(
+                f"轴 {idx + 1} forcerange 应为 {expected_range}，实际为 {model.actuator_forcerange[idx]}"
+            )
+
+    zero_set = set(zero_gravcomp_bodies)
+    for bid in range(1, model.nbody):
+        bname = model.body(bid).name
+        grav = float(model.body_gravcomp[bid])
+        expected = 0.0 if bname in zero_set else 1.0
+        if not math.isclose(grav, expected, abs_tol=1e-12):
+            raise RuntimeError(f"刚体 {bname!r} gravcomp 应为 {expected}，实际为 {grav}")
 
 
 def run_self_test(
@@ -278,31 +386,33 @@ def run_self_test(
     with_camera: bool = True,
     appearance: str | None = None,
     flange_yaw_deg: float = DEFAULT_FLANGE_YAW_DEG,
-    actuator_mode: Literal["position", "torque"] = "position",
     backlash_rad: float | None = None,
     panda_xml: str | Path | None = None,
     prefix: str = GRIPPER_PREFIX,
     grasp_test: bool = False,
 ) -> dict[str, Any]:
-    """编译装配模型、执行空载闭合检查，并可选在 TCP 放置方块验证触觉读数。"""
+    """编译装配模型、验证纯力矩/重力补偿与空载闭合，并可选在 TCP 放置方块验证触觉读数。"""
     spec = build_panda_gripper_spec(
         left_sensor=left_sensor,
         right_sensor=right_sensor,
         with_camera=with_camera,
         appearance=appearance,
         flange_yaw_deg=flange_yaw_deg,
-        actuator_mode=actuator_mode,
         backlash_rad=backlash_rad,
         with_floor=True,
         panda_xml=panda_xml,
         prefix=prefix,
     )
     model = spec.compile()
+    _validate_torque_control_model(model)
+
+    arm_nu = len(PANDA_ARM_TORQUE_LIMITS_NM)
+    home_id = model.key("home").id
     data = _mj.MjData(model)
-    _mj.mj_resetDataKeyframe(model, data, model.key("home").id)
+    _mj.mj_resetDataKeyframe(model, data, home_id)
     _mj.mj_forward(model, data)
 
-    home_arm_qpos = data.qpos[:7].copy()
+    home_arm_qpos = data.qpos[:arm_nu].copy()
     tcp_pos_m = data.site(f"{prefix}tcp").xpos.copy()
     tcp_mat = data.site(f"{prefix}tcp").xmat.copy()
     camera_sites_m: dict[str, list[float]] = {}
@@ -313,9 +423,35 @@ def run_self_test(
         ):
             camera_sites_m[key] = data.site(f"{prefix}{site_suffix}").xpos.tolist()
 
-    _step_gripper_closure(
-        model, data, actuator_mode=actuator_mode, prefix=prefix, drive_torque_nm=1.5, duration_s=0.6
-    )
+    # 1. 力矩钳位实测：超限指令必须严格钳位到 ±87 / ±12 N·m
+    data.ctrl[:] = 0.0
+    data.ctrl[0] = 100.0
+    data.ctrl[4] = 20.0
+    _mj.mj_step(model, data)
+    clamped_j1 = float(data.actuator_force[0])
+    clamped_j5 = float(data.actuator_force[4])
+    if not (
+        math.isclose(clamped_j1, 87.0, abs_tol=1e-6)
+        and math.isclose(clamped_j5, 12.0, abs_tol=1e-6)
+    ):
+        raise RuntimeError(f"力矩钳位校验失败：j1={clamped_j1:.4f} N·m, j5={clamped_j5:.4f} N·m")
+
+    # 2. 重力补偿保姿实测：ctrl[:7] = 0 步进后臂身无重力塌落
+    _mj.mj_resetDataKeyframe(model, data, home_id)
+    data.ctrl[:] = 0.0
+    hold_steps = max(1, int(round(0.5 / float(model.opt.timestep))))
+    for _ in range(hold_steps):
+        _mj.mj_step(model, data)
+    if not (np.all(np.isfinite(data.qpos)) and np.all(np.isfinite(data.qvel))):
+        raise RuntimeError("重力补偿保姿步进出现非有限状态。")
+    arm_hold_error_rad = float(np.max(np.abs(data.qpos[:arm_nu] - home_arm_qpos)))
+    if arm_hold_error_rad >= 1e-4:
+        raise RuntimeError(f"重力补偿保姿漂移过大：{arm_hold_error_rad:.6f} rad")
+
+    # 3. 零臂力矩下夹爪空载闭合自测
+    _mj.mj_resetDataKeyframe(model, data, home_id)
+    _mj.mj_forward(model, data)
+    _step_gripper_closure(model, data, prefix=prefix, drive_torque_nm=1.5, duration_s=0.6)
 
     if not (np.all(np.isfinite(data.qpos)) and np.all(np.isfinite(data.qvel))):
         raise RuntimeError("Panda + 夹爪仿真出现非有限状态。")
@@ -330,9 +466,7 @@ def run_self_test(
     if slide_diff_m >= 1e-3:
         raise RuntimeError(f"左右滑块对称偏差过大：{slide_diff_m * 1000:.3f} mm")
 
-    arm_error_rad = float(np.max(np.abs(data.qpos[:7] - home_arm_qpos)))
-    if actuator_mode == "position" and arm_error_rad >= 0.05:
-        raise RuntimeError(f"位置伺服模式下机械臂偏离 home 过大：{arm_error_rad:.4f} rad")
+    arm_error_rad = float(np.max(np.abs(data.qpos[:arm_nu] - home_arm_qpos)))
 
     result: dict[str, Any] = {
         "total_mass_kg": float(model.body_mass.sum()),
@@ -344,7 +478,9 @@ def run_self_test(
         "left_slide_m": left_slide_m,
         "right_slide_m": right_slide_m,
         "drive_q_rad": float(data.joint(f"{prefix}gripper_drive").qpos[0]),
+        "arm_hold_error_rad": arm_hold_error_rad,
         "arm_max_error_rad": arm_error_rad,
+        "clamped_torques_nm": [clamped_j1, clamped_j5],
         "tactile_fz_n": {},
         "wrenches": {},
     }
@@ -360,7 +496,6 @@ def run_self_test(
             with_camera=with_camera,
             appearance=appearance,
             flange_yaw_deg=flange_yaw_deg,
-            actuator_mode=actuator_mode,
             backlash_rad=backlash_rad,
             with_floor=True,
             panda_xml=panda_xml,
@@ -383,13 +518,13 @@ def run_self_test(
             prefix=prefix,
         )
         grasp_model = grasp_spec.compile()
+        _validate_torque_control_model(grasp_model, zero_gravcomp_bodies=("target_cube",))
         grasp_data = _mj.MjData(grasp_model)
         _mj.mj_resetDataKeyframe(grasp_model, grasp_data, grasp_model.key("home").id)
         _mj.mj_forward(grasp_model, grasp_data)
         _step_gripper_closure(
             grasp_model,
             grasp_data,
-            actuator_mode=actuator_mode,
             prefix=prefix,
             drive_torque_nm=1.5,
             duration_s=0.6,
@@ -1103,15 +1238,13 @@ def _build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_FLANGE_YAW_DEG,
         help="夹爪相对 Panda link7 末端法兰绕 Z 轴安装偏航角（度，默认 45.0°：对齐 M6 螺孔且 Ready 位姿下相机朝 +X）",
     )
-    parser.add_argument(
-        "--actuator-mode",
-        choices=("position", "torque"),
-        default="position",
-        help="Panda 臂部执行器模式：position（默认位置伺服）或 torque（纯力矩）",
-    )
     parser.add_argument("--backlash-rad", type=float, default=None, help="覆盖齿轮回差宽度 (rad)")
     parser.add_argument("--panda-xml", type=Path, default=None, help="自定义 panda_nohand.xml 路径")
-    parser.add_argument("--check", action="store_true", help="运行装配与闭环闭合自测")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="运行装配、纯力矩限幅、gravcomp=1.0 保姿与闭环闭合自测",
+    )
     parser.add_argument("--grasp-test", action="store_true", help="附加方块抓握与触觉读数验证")
     parser.add_argument("--render", type=Path, default=None, help="离屏渲染预览图输出路径")
     parser.add_argument(
@@ -1127,7 +1260,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="装配坐标系示意图中的 joint7 角度（度，默认 45.0°）",
     )
     parser.add_argument("--viewer", action="store_true", help="打开 MuJoCo 交互式预览窗口")
-    parser.add_argument("--export-xml", type=Path, default=None, help="导出装配后的合并 MJCF")
+    parser.add_argument(
+        "--export-xml",
+        type=Path,
+        default=None,
+        help="导出装配后的纯力矩合并 MJCF（含绝对网格路径，可直接重载）",
+    )
     return parser
 
 
@@ -1148,16 +1286,16 @@ def main(argv: list[str] | None = None) -> int:
                 with_camera=with_camera,
                 appearance=args.appearance,
                 flange_yaw_deg=args.flange_yaw_deg,
-                actuator_mode=args.actuator_mode,
                 backlash_rad=args.backlash_rad,
                 panda_xml=args.panda_xml,
                 grasp_test=args.grasp_test,
             )
             tcp_mm = ", ".join(f"{v * 1000:.2f}" for v in summary["tcp_pos_m"])
             print(
-                f"装配自测通过：总质量 {summary['total_mass_kg']:.3f} kg，"
+                f"装配自测通过（纯力矩 + gravcomp=1.0）：总质量 {summary['total_mass_kg']:.3f} kg，"
                 f"nq={summary['nq']}, nu={summary['nu']}，"
                 f"TCP=({tcp_mm}) mm，"
+                f"保姿误差={summary['arm_hold_error_rad']:.2e} rad，"
                 f"闭合滑块=({summary['left_slide_m'] * 1000:.2f}, "
                 f"{summary['right_slide_m'] * 1000:.2f}) mm"
             )
@@ -1186,7 +1324,6 @@ def main(argv: list[str] | None = None) -> int:
                 with_camera=with_camera,
                 appearance=args.appearance,
                 flange_yaw_deg=args.flange_yaw_deg,
-                actuator_mode=args.actuator_mode,
                 backlash_rad=args.backlash_rad,
                 panda_xml=args.panda_xml,
             )
